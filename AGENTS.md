@@ -2,6 +2,10 @@
 
 Read the root README.md before making changes. It is the **sole authoritative statement of Plan2001 goals and architecture**. Amend that README when goals or design decisions change; never create a parallel specification.
 
+## Mandatory: November release feature freeze
+
+Until the release at 2026-11-30 24:00 Europe/Helsinki is complete, do not implement new features or discretionary improvements, migrations or architectural changes. An exception requires absolute necessity for the current release and explicit owner approval. Focus on existing release-blocking defects, security/data integrity, deployment compatibility and acceptance. Record optional work as next-release issues; do not start those issues now. The immediate-defect rule below applies to actual defects necessary for current release work, not to optional redesign or speculative improvements. If scope is unclear, stop and report rather than expand the release.
+
 ## Mandatory rules
 
 1. **No work documentation on GitHub, in any branch.** Do not create or commit progress notes, task journals, migration diaries, implementation reports, branch-specific plans, status documents, completion summaries, or Markdown describing what you did. Remove existing work-documentation files from a working branch before proposing it for merge. Use the code and commit diff as evidence of completed work.
