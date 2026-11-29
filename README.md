@@ -1,5 +1,12 @@
 # Plan2001
 
+## November 2026 release freeze
+
+Effective immediately, until the 2026-11-30 24:00 Europe/Helsinki release is complete, Plan2001 and Room are under a strict feature freeze. No new features, architectural redesign, discretionary cleanup, refactoring or migration work may be implemented unless it is absolutely necessary to release the existing working system and explicitly approved by the owner. Prioritize release-blocking defects, security/data-integrity issues, deployment compatibility and focused production acceptance; defer all optional work to the next release. Do not start deferred issues during this freeze, and do not treat them as release blockers. Preserve existing server data and operational access.
+
+Next-release backlog: [WASM32 networking (#83)](https://github.com/plan2001-kernel/plan2001/issues/83) and [Room native directory names, short filenames and later migration (Room #18)](https://github.com/plan2001-kernel/room/issues/18). No next release date or version is assigned. These issues describe future work, not the current implementation.
+
+
 **Plan2001 is 9front, ported to AMD64, ARM64 and WASM32 while preserving the original 9front operating system, source tree and interfaces as far as practical.** RISC-V64 is an optional future target (future opt), outside the current release and development scope, without an implementation in the current source tree.
 
 This README is the project's authoritative software specification and list of goals. It describes intended behavior, not a claim that every target is already implemented.
