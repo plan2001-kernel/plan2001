@@ -24,6 +24,9 @@ direct block index; absent entries read as zero and consume no data blocks.
 The volume bitmap spans as many blocks as the volume needs. Truncation and
 removal reclaim unneeded data and index blocks. The disposable-image format
 does not promise crash recovery or atomic writes.
+LBAFS accepts regular image files by default. Use `lbafs -D` to open an
+explicitly selected native devsd partition. Formatting either kind of
+backing store requires `-f`.
 
 ### One 9front source tree
 

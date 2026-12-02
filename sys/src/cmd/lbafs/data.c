@@ -2,6 +2,16 @@
 #include <libc.h>
 #include "disk.h"
 
+/* Inline payload shares an object block with metadata; count external data
+ * separately so neither a mixed object nor an index is counted as payload. */
+static void
+payloadio(Disk *d, ulong oid, uchar *b, int writing)
+{
+	blockio(d,oid,b,writing);
+	if(writing) d->payloadwrites++;
+	else d->payloadreads++;
+}
+
 /* Two indexed reads locate any data block, independent of file offset. */
 static ulong
 mapped(Disk *d, uchar *obj, ulong index)
@@ -28,7 +38,7 @@ dataread(Disk *d, uchar *obj, uvlong off, uchar *dst, ulong n)
 		index=off/Block; within=off%Block;
 		take=Block-within; if(take>n) take=n;
 		p=mapped(d,obj,index);
-		if(p){ blockio(d,p,block,0); memmove(dst,block+within,take); }
+		if(p){ payloadio(d,p,block,0); memmove(dst,block+within,take); }
 		else memset(dst,0,take);
 		dst+=take; off+=take; n-=take;
 	}
@@ -53,7 +63,7 @@ install(Disk *d, uchar *obj, ulong index)
 	}else blockio(d,lp,leaf,0);
 	p=get32(leaf+4*(index%1024));
 	if(!p){
-		p=allocblock(d); blockio(d,p,zero,1);
+		p=allocblock(d); payloadio(d,p,zero,1);
 		put32(leaf+4*(index%1024),p); blockio(d,lp,leaf,1);
 	}
 	return p;
@@ -96,7 +106,7 @@ datawrite(Disk *d, uchar *obj, uvlong off, uchar *src, ulong n, ulong oldlen)
 	if(!get32(obj+28)){
 		if(oldlen){
 			memset(block,0,Block); memmove(block,obj+Head,oldlen);
-			p=install(d,obj,0); blockio(d,p,block,1);
+			p=install(d,obj,0); payloadio(d,p,block,1);
 		}
 		put32(obj+28,1);
 	}
@@ -104,8 +114,8 @@ datawrite(Disk *d, uchar *obj, uvlong off, uchar *src, ulong n, ulong oldlen)
 		index=off/Block; within=off%Block;
 		take=Block-within; if(take>n) take=n;
 		p=install(d,obj,index);
-		blockio(d,p,block,0);
-		memmove(block+within,src,take); blockio(d,p,block,1);
+		payloadio(d,p,block,0);
+		memmove(block+within,src,take); payloadio(d,p,block,1);
 		off+=take; src+=take; n-=take;
 	}
 	return 0;
@@ -141,7 +151,7 @@ dataresize(Disk *d, uchar *obj, ulong oldlen, ulong newlen)
 		if(oldlen){
 			if(needed(d,obj,0,0)>d->free) return -1;
 			memset(block,0,Block); memmove(block,obj+Head,oldlen);
-			p=install(d,obj,0); blockio(d,p,block,1);
+			p=install(d,obj,0); payloadio(d,p,block,1);
 		}
 		put32(obj+28,1); return 0;
 	}
@@ -166,8 +176,8 @@ dataresize(Disk *d, uchar *obj, ulong oldlen, ulong newlen)
 		else blockio(d,lp,leaf,1);
 	}
 	if(newlen%Block && (p=mapped(d,obj,newlen/Block))!=0){
-		blockio(d,p,block,0); memset(block+newlen%Block,0,Block-newlen%Block);
-		blockio(d,p,block,1);
+		payloadio(d,p,block,0); memset(block+newlen%Block,0,Block-newlen%Block);
+		payloadio(d,p,block,1);
 	}
 	for(i=0;i<1024 && get32(root+4*i)==0;i++);
 	if(i==1024){ freeblock(d,rp); put32(obj+24,0); }

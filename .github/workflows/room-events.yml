@@ -15,6 +15,11 @@ on:
       - 'tests/issue76-jsfs.test.mjs'
       - '.github/workflows/room-events.yml'
   workflow_dispatch:
+    inputs:
+      filesystem_benchmark:
+        description: Run the serial native filesystem benchmark matrix
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
@@ -43,7 +48,7 @@ jobs:
   native-amd64-lbafs:
     if: github.ref == 'refs/heads/research/lbafs-current'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: ${{ github.event_name == 'workflow_dispatch' && inputs.filesystem_benchmark && 360 || 30 }}
     env:
       PLAN2001_TEST_IMAGE_URL: ${{ vars.PLAN2001_TEST_IMAGE_URL }}
       PLAN2001_TEST_ARCHIVE_SHA256: ${{ vars.PLAN2001_TEST_ARCHIVE_SHA256 }}
@@ -74,6 +79,11 @@ jobs:
           grep -Fx LBAFS-HIERARCHY-PASS "$RUNNER_TEMP/native-test/smoke.log"
           grep -Fx LBAFS-LARGE-PASS "$RUNNER_TEMP/native-test/smoke.log"
           grep -Fx LBAFS-NAMESPACE-PASS "$RUNNER_TEMP/native-test/smoke.log"
+      - name: Run native filesystem benchmark
+        if: github.event_name == 'workflow_dispatch' && inputs.filesystem_benchmark
+        timeout-minutes: 330
+        run: |
+          tools/test/fsbench --out "$RUNNER_TEMP/fsbench" --image "$(cat "$RUNNER_TEMP/native-test/image.path")"
       - name: Upload native test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -82,5 +92,8 @@ jobs:
           path: |
             ${{ runner.temp }}/native-test/*.log
             ${{ runner.temp }}/lbafs-guest/*.log
+            ${{ runner.temp }}/fsbench/*.csv
+            ${{ runner.temp }}/fsbench/*.log
+            ${{ runner.temp }}/fsbench/environment.json
           if-no-files-found: warn
           retention-days: 14

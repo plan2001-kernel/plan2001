@@ -21,13 +21,13 @@ typedef struct Disk Disk;
 struct Disk {
 	int fd;
 	ulong blocks, generation, maps, root, hint, free;
-	uvlong reads, writes, allocations;
+	uvlong reads, writes, allocations, payloadreads, payloadwrites;
 	uchar *bitmap;
 };
 ulong get32(uchar*);
 void put32(uchar*, ulong);
 void blockio(Disk*, ulong, uchar*, int);
-void diskopen(Disk*, char*, int);
+void diskopen(Disk*, char*, int, int);
 void bitmapwrite(Disk*);
 void freeblock(Disk*, ulong);
 int allocated(Disk*, ulong);

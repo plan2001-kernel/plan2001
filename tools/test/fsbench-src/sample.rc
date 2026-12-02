@@ -1,0 +1,12 @@
+#!/bin/rc
+# Internal space probes run only on the instrumented fixture, outside timings.
+switch($1){
+case gefs
+	grep '^usage' adm/status
+case hjfs
+	echo df >>/srv/benchfs.cmd
+case cwfs
+	./bench console /srv/benchfs.cmd 'time stats' 'time = '
+case lbafs
+	./bench space /dev/sdE2/data
+}

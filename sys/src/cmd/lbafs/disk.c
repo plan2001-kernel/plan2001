@@ -48,16 +48,19 @@ freeblock(Disk *d, ulong oid)
 	blockio(d,1+oid/(Block*8),d->bitmap+(oid/(Block*8))*Block,1);
 }
 void
-diskopen(Disk *d, char *path, int format)
+diskopen(Disk *d, char *path, int format, int partition)
 {
 	Dir *st;
 	uchar b[Block];
 	ulong i;
-	/* Regular files only; mkfs never creates or truncates its argument. */
-	if((st=dirstat(path)) == nil) sysfatal("stat image: %r");
-	if(st->type != 'M' || (st->mode&DMDIR) || st->length%Block ||
+	/* Stat the opened channel; devsd bounds offsets to that partition. */
+	if((d->fd=open(path,ORDWR|OCEXEC)) < 0) sysfatal("open image: %r");
+	if((st=dirfstat(d->fd)) == nil) sysfatal("stat image: %r");
+	if(st->type != (partition ? 'S' : 'M') || (st->qid.type&QTDIR) ||
+	   (st->mode&DMDIR) || st->length%Block ||
 	   st->length < 4*Block || st->length > (vlong)Maxblocks*Block)
-		sysfatal("need disposable regular image, 4..1048576 complete blocks");
+		sysfatal("need disposable %s, 4..1048576 complete blocks",
+			partition ? "devsd data partition" : "regular image");
 	d->blocks=st->length/Block;
 	d->maps=(d->blocks+Block*8-1)/(Block*8);
 	d->root=1+d->maps;
@@ -65,7 +68,6 @@ diskopen(Disk *d, char *path, int format)
 	d->bitmap=mallocz(d->maps*Block,1);
 	if(d->bitmap==nil) sysfatal("bitmap allocation: %r");
 	free(st);
-	if((d->fd=open(path,ORDWR|OCEXEC)) < 0) sysfatal("open image: %r");
 	if(format){
 		memset(b,0,Block); memmove(b,"LBAFS003",8);
 		put32(b+8,3); put32(b+16,2); put32(b+12,d->blocks); blockio(d,0,b,1);

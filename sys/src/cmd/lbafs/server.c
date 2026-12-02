@@ -260,6 +260,8 @@ fsend(Srv*)
 			enumerations,enumreads,enumwrites,enumreads*Block,enumwrites*Block);
 		fprint(2,"LBAFS-IO total reads=%llud writes=%llud allocations=%llud readbytes=%llud writebytes=%llud\n",
 			disk.reads,disk.writes,disk.allocations,disk.reads*Block,disk.writes*Block);
+		fprint(2,"LBAFS-IO external-payload reads=%llud writes=%llud readbytes=%llud writebytes=%llud\n",
+			disk.payloadreads,disk.payloadwrites,disk.payloadreads*Block,disk.payloadwrites*Block);
 	}
 	close(disk.fd);
 	fprint(2,"LBAFS-STOP\n");
@@ -267,7 +269,7 @@ fsend(Srv*)
 void
 main(int argc, char **argv)
 {
-	int format=0;
+	int format=0, partition=0;
 	char *service="lbafs";
 	ulong i;
 	uchar b[Block];
@@ -276,11 +278,12 @@ main(int argc, char **argv)
 	ARGBEGIN{
 	case 'i': instrument=1; break;
 	case 'f': format=1; break;
+	case 'D': partition=1; break;
 	case 's': service=EARGF(sysfatal("missing service")); break;
-	default: sysfatal("usage: lbafs [-if] [-s service] disposable-image");
+	default: sysfatal("usage: lbafs [-ifD] [-s service] disposable-image-or-partition");
 	}ARGEND
-	if(argc!=1) sysfatal("usage: lbafs [-if] [-s service] disposable-image");
-	owner=getuser(); diskopen(&disk,argv[0],format);
+	if(argc!=1) sysfatal("usage: lbafs [-ifD] [-s service] disposable-image-or-partition");
+	owner=getuser(); diskopen(&disk,argv[0],format,partition);
 	fs.tree=alloctree(owner,owner,DMDIR|0700,destroy);
 	f=fs.tree->root; o=emalloc9p(sizeof *o); o->oid=disk.root; o->generation=1;
 	f->aux=o; f->qid.path=((uvlong)1<<32)|disk.root;

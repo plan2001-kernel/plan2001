@@ -1,0 +1,5 @@
+#!/bin/rc
+6c baseline.c union.c trace9p.c &&
+	6l -o bench baseline.6 &&
+	6l -o unionbench union.6 &&
+	6l -o trace9p trace9p.6

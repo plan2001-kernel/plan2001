@@ -1,0 +1,110 @@
+#!/bin/rc
+# The host puts a fresh nonce in sector zero of the only guest data drive.
+fn fail { echo fsbench: $* >[1=2]; exit fail }
+if(! ~ $#* 3) fail 'usage: setup.rc filesystem ream|reopen direct|trace'
+fs=$1
+mode=$2
+wire=$3
+disk=/dev/sdE2
+data=$disk/data
+if(! ~ $mode ream reopen || ! ~ $wire direct trace) fail bad-mode
+bind -b '#S' /dev || fail devsd
+./bench guard $data || fail wrong-device
+if(~ $mode ream){
+	dd -if $data -of disk-label -bs 512 -count 1 >[2]/dev/null || fail read-label
+	cmp disk-label expected-label || fail 'not the disposable benchmark disk'
+}
+
+switch($fs){
+case cwfs
+	if(~ $mode ream){
+		echo 'part benchcache 0 524288' >$disk/ctl || fail cache-partition
+		echo 'part benchworm 524288 2097152' >$disk/ctl || fail worm-partition
+		{
+			echo service cwfs
+			echo config $disk/benchcache
+			echo noauth
+			echo filsys main 'c(/dev/sdE2/benchcache)(/dev/sdE2/benchworm)'
+			echo filsys dump o
+			echo ream main
+			echo end
+		} >cwfs.cfg
+		cwfs64x -n benchfs -f $disk/benchcache -C -c <cwfs.cfg >server.log >[2=1] || fail cwfs
+		{
+			echo allow
+			echo users default
+			echo cfs main
+			echo create /adm adm adm 775 d
+			echo create /adm/users adm adm 664
+			echo newuser glenda
+			echo newuser adm +glenda
+			echo create /test glenda glenda 775 d
+		} >>/srv/benchfs.cmd || fail users
+		./bench console /srv/benchfs.cmd 'time stats' 'time = ' || fail user-setup
+	}
+	if(~ $mode reopen){
+		echo 'part benchcache 0 524288' >$disk/ctl || fail cache-partition
+		echo 'part benchworm 524288 2097152' >$disk/ctl || fail worm-partition
+		cwfs64x -n benchfs -f $disk/benchcache -C >server.log >[2=1] || fail cwfs
+	}
+case gefs
+	if(~ $mode ream)
+		gefs -f $data -r $user >format.log >[2=1] || fail gefs-ream
+	gefs -A -m 128M -n benchfs -f $data >server.log >[2=1] &
+case hjfs
+	if(~ $mode ream)
+		hjfs -m 128 -n benchfs -f $data -r >server.log >[2=1] &
+	if(~ $mode reopen)
+		hjfs -m 128 -n benchfs -f $data >server.log >[2=1] &
+case lbafs
+	if(~ $mode ream && ~ $wire trace){
+		if(./lbafs/6.out $data >reject.log >[2=1]) fail 'partition accepted without -D'
+		grep 'need disposable regular image' reject.log || fail device-opt-in
+		if(./lbafs/6.out -D $data >reject.log >[2=1]) fail 'unformatted partition accepted'
+		grep 'foreign or malformed image' reject.log || fail explicit-format
+	}
+	if(~ $mode ream)
+		./lbafs/6.out -D -i -f -s benchfs $data >server.log >[2=1] || fail lbafs-ream
+	if(~ $mode reopen)
+		./lbafs/6.out -D -i -s benchfs $data >server.log >[2=1] || fail lbafs
+case *
+	fail unknown-filesystem
+}
+
+@{
+	for(t in 1 2 3 4 5 6 7 8 9 10){
+		if(test -e /srv/benchfs) exit
+		sleep 1
+	}
+	cat server.log >[1=2]
+	exit fail
+} || fail service
+mkdir mnt adm union || fail mount-points
+srv=/srv/benchfs
+if(~ $wire trace){
+	./trace9p $srv /srv/benchtrace >trace.log >[2=1] || fail trace9p
+	srv=/srv/benchtrace
+}
+mount -c $srv mnt || fail mount
+if(~ $fs gefs)
+	mount $srv adm adm || fail administration-mount
+if(~ $mode ream){
+	switch($fs){
+	case hjfs
+		# The reamed root belongs to adm. Provision a normal owner directory.
+		echo create /work $user $user 775 d >>/srv/benchfs.cmd || fail create-root
+		@{
+			for(t in 1 2 3 4 5){
+				if(test -d mnt/work) exit
+				sleep 1
+			}
+			cat server.log >[1=2]
+			exit fail
+		} || fail workload-directory
+	case cwfs
+		mkdir mnt/test/work || fail workload-directory
+	case *
+		mkdir mnt/work || fail workload-directory
+	}
+}
+exit ''

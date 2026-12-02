@@ -1,0 +1,35 @@
+#!/bin/rc
+fn fail { echo fsbench: $* >[1=2]; exit fail }
+fn waitlog {
+	@{
+		for(t in 1 2 3 4 5 6 7 8 9 10){
+			if(grep -s $1 $2) exit
+			sleep 1
+		}
+		cat $2 >[1=2]
+		exit fail
+	} || fail 'completion marker missing' $1
+}
+switch($1){
+case cwfs
+	./bench console /srv/benchfs.cmd 'time sync' 'time = ' || fail sync
+case gefs
+	# Keep the main mount attached through sync. See #87.
+	echo sync >adm/ctl || fail sync
+case hjfs
+	echo sync >>/srv/benchfs.cmd || fail sync
+	waitlog '^hjfs: sync$' server.log
+}
+if(~ $2 trace){
+	if(~ $1 gefs) unmount adm || fail unmount-admin
+	unmount mnt || fail unmount-trace
+	rm /srv/benchtrace || fail remove-trace
+	waitlog '^9P-END$' trace.log
+	cat trace.log
+}
+if(~ $1 lbafs){
+	if(! ~ $2 trace) unmount mnt || fail unmount
+	rm /srv/benchfs || fail remove-service
+	waitlog '^LBAFS-STOP$' server.log
+}
+cat server.log
