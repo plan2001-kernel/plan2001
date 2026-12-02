@@ -1,5 +1,12 @@
-name: Room native event checks
+name: Plan2001 focused checks
 on:
+  push:
+    branches: [research/lbafs-current]
+    paths:
+      - 'sys/src/cmd/lbafs/**'
+      - 'tools/test/lbafs'
+      - 'tools/native-amd64/ci-image'
+      - '.github/workflows/room-events.yml'
   pull_request:
     paths:
       - 'sys/src/cmd/jsio/**'
@@ -12,6 +19,7 @@ permissions:
   contents: read
 jobs:
   focused:
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/research/lbafs-current'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -32,3 +40,44 @@ jobs:
             echo "Unexpected kernel or upstream patch change"
             exit 1
           fi
+  native-amd64-lbafs:
+    if: github.ref == 'refs/heads/research/lbafs-current'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PLAN2001_TEST_IMAGE_URL: ${{ vars.PLAN2001_TEST_IMAGE_URL }}
+      PLAN2001_TEST_ARCHIVE_SHA256: ${{ vars.PLAN2001_TEST_ARCHIVE_SHA256 }}
+      PLAN2001_TEST_IMAGE_SHA256: ${{ vars.PLAN2001_TEST_IMAGE_SHA256 }}
+      PLAN2001_TEST_IMAGE_CACHE: ${{ github.workspace }}/../native-image-cache
+      PLAN2001_TEST_IMAGE_OUT: ${{ runner.temp }}/native-test.img
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.PLAN2001_TEST_IMAGE_CACHE }}
+          key: amd64-test-image-${{ vars.PLAN2001_TEST_ARCHIVE_SHA256 }}
+      - name: Fetch and verify native test image
+        run: |
+          mkdir -p "$RUNNER_TEMP/native-test"
+          tools/native-amd64/ci-image > "$RUNNER_TEMP/native-test/image.path"
+      - name: Install native QEMU test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf mtools zstd
+      - name: Build and smoke test in Plan2001 AMD64 QEMU
+        run: |
+          set -o pipefail
+          tools/test/lbafs --out "$RUNNER_TEMP/lbafs-guest" --image "$(cat "$RUNNER_TEMP/native-test/image.path")" 2>&1 | tee "$RUNNER_TEMP/native-test/smoke.log"
+          grep -Fx LBAFS-SMOKE-PASS "$RUNNER_TEMP/native-test/smoke.log"
+      - name: Upload native test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-amd64-lbafs-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/native-test/*.log
+            ${{ runner.temp }}/lbafs-guest/*.log
+          if-no-files-found: warn
+          retention-days: 14
