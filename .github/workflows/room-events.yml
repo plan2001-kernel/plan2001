@@ -5,6 +5,7 @@ on:
     paths:
       - 'sys/src/cmd/lbafs/**'
       - 'tools/test/lbafs'
+      - 'tools/test/lbafs-storage*'
       - 'tools/native-amd64/ci-image'
       - '.github/workflows/room-events.yml'
   pull_request:
@@ -84,6 +85,12 @@ jobs:
         timeout-minutes: 330
         run: |
           tools/test/fsbench --out "$RUNNER_TEMP/fsbench" --image "$(cat "$RUNNER_TEMP/native-test/image.path")"
+      - name: Verify native AHCI storage semantics
+        if: github.event_name != 'workflow_dispatch' || !inputs.filesystem_benchmark
+        run: |
+          sudo apt-get install -y --no-install-recommends strace
+          set -o pipefail
+          tools/test/lbafs-storage --out "$RUNNER_TEMP/lbafs-storage" --image "$(cat "$RUNNER_TEMP/native-test/image.path")" 2>&1 | tee "$RUNNER_TEMP/native-test/storage.log"
       - name: Upload native test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -92,6 +99,7 @@ jobs:
           path: |
             ${{ runner.temp }}/native-test/*.log
             ${{ runner.temp }}/lbafs-guest/*.log
+            ${{ runner.temp }}/lbafs-storage/*.log*
             ${{ runner.temp }}/fsbench/*.csv
             ${{ runner.temp }}/fsbench/*.log
             ${{ runner.temp }}/fsbench/environment.json

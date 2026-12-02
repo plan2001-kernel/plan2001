@@ -28,6 +28,14 @@ LBAFS accepts regular image files by default. Use `lbafs -D` to open an
 explicitly selected native devsd partition. Formatting either kind of
 backing store requires `-f`.
 
+The recovery design uses ordered publication and reclamation and reconciles
+allocation from the root. It preserves physical OIDs, native directory records,
+and the existing two-level index. Ordinary 9P success acknowledges completion.
+An explicit commit must reach stable storage on a verified backing path or
+return an error. Live compound `wstat` applies all changes or none. Recovery
+must preserve ambiguous metadata for diagnosis, and an interrupted payload
+overwrite may leave a mix of old and new data.
+
 ### One 9front source tree
 
 Keep 9front's original directory layout and its native abstractions. Architecture-specific files and approved enhancements belong in their natural 9front locations. Do not reorganize the system into parallel `kernel/`, `userland/` and `web/` operating-system trees.

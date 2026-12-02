@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Verify native AHCI storage semantics with QEMU, OVMF, mtools and strace.
+
+Use a verified disposable Plan2001 AMD64 boot image. All writes and traces
+are confined to a fresh output directory outside the repository.
+"""
+import argparse
+from pathlib import Path
+import re
+import runpy
+import signal
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/native-amd64'))
+import vm9
+
+
+BLOCK = 4096
+SECTOR = 512
+TORN_PREFIX = 3 * SECTOR
+FIXTURES = ('ordered', 'failed', 'ignored', 'torn')
+GUEST = '/tmp/lbaio'
+
+
+def require(condition, message):
+    if not condition:
+        raise vm9.VirheVM(message)
+
+
+def data_drives(out):
+    options = []
+    for port, name in enumerate(FIXTURES, start=2):
+        image = out / f'{name}.img'
+        with image.open('xb') as disk:
+            disk.truncate(8 << 20)
+            disk.write(f'LBAFS7A {name}\n'.encode())
+            disk.seek(BLOCK)
+            disk.write(b'O' * BLOCK)
+        config = f'file={image}'
+        if name in ('failed', 'torn'):
+            rules = out / f'{name}.conf'
+            rule = 'event = "flush_to_disk"\n'
+            if name == 'torn':
+                sector = (BLOCK + TORN_PREFIX) // SECTOR
+                rule = f'event = "write_aio"\nsector = "{sector}"\n'
+            rules.write_text('[inject-error]\n' + rule + 'errno = "5"\n')
+            config = f'file=blkdebug:{rules}:{image}'
+            if name == 'torn':
+                config += f',file.max-transfer={SECTOR}'
+        cache = 'unsafe' if name == 'ignored' else 'writeback'
+        options += [
+            '-drive', f'{config},format=raw,if=none,id=d{port},cache={cache},aio=threads',
+            '-device', (f'ide-hd,drive=d{port},bus=ahci.{port},'
+                        'logical_block_size=512,physical_block_size=512,werror=report'),
+        ]
+    return options
+
+
+class TracedVM(vm9.Kone):
+    def komento(self):
+        cmd = super().komento()
+        print(subprocess.check_output([cmd[0], '--version'], text=True).splitlines()[0], flush=True)
+        # Detached tracing keeps the subprocess PID equal to the QEMU PID.
+        trace = Path(self.lokipolku).with_name('backing-sync.log')
+        return ['strace', '-D', '-ff', '-y', '-e', 'trace=fsync,fdatasync',
+                '-o', str(trace), *cmd]
+
+
+def command(vm, cmd, expected=None, *, failure=False):
+    output, status = vm.aja(f'cd {GUEST} && {cmd}', sallittu_virhe=failure)
+    print(output, end='', flush=True)
+    if expected:
+        require(expected in output.splitlines(), f'missing {expected!r} from {cmd}')
+    if failure:
+        require(bool(status), f'expected failure from {cmd}')
+    return output
+
+
+def device_stats(vm, name):
+    device = f'd{2 + FIXTURES.index(name)}'
+    stats, = [disk['stats'] for disk in vm.qmp('query-blockstats') if disk.get('device') == device]
+    return stats
+
+
+def snapshot(vm, out, name):
+    stats = device_stats(vm, name)
+    image = out / f'{name}.img'
+    pattern = re.compile(r'^f(?:data)?sync\(\d+<' + re.escape(str(image)) + r'>\)\s+= 0$', re.M)
+    syncs = sum(len(pattern.findall(path.read_text())) for path in out.glob('backing-sync.log.*'))
+    return (stats['wr_operations'], stats['flush_operations'], stats['failed_flush_operations'], syncs)
+
+
+def difference(vm, out, name, before, expected, stage):
+    delta = tuple(after - previous for after, previous in zip(snapshot(vm, out, name), before))
+    print(f'{name} {stage}: writes={delta[0]} flushes={delta[1]} '
+          f'failed_flushes={delta[2]} backing_syncs={delta[3]}', flush=True)
+    require(delta == expected, f'{name} {stage}: expected {expected}, got {delta}')
+
+
+def verify_flushes(vm, out):
+    disks = {disk['device']: disk for disk in vm.qmp('query-block')}
+    for name in FIXTURES:
+        port = 2 + FIXTURES.index(name)
+        cache = disks[f'd{port}']['inserted']['cache']
+        print(f'{name} effective cache: {cache}', flush=True)
+        require(cache == {'writeback': True, 'direct': False, 'no-flush': name == 'ignored'},
+                f'{name}: unexpected QEMU cache configuration')
+        output = command(vm, f'cat /dev/sdE{port}/ctl')
+        require(re.search(r'^geometry \d+ 512(?: |$)', output, re.M),
+                f'{name} requires 512-byte logical sectors')
+    for name, result, raw_delta, commit_delta in (
+        ('ordered', 'ok', (0, 1, 0, 1), (0, 1, 0, 1)),
+        ('failed', 'SYNCHRONIZE CACHE data=0 status=2', (0, 0, 1, 0), (0, 0, 1, 0)),
+        ('ignored', 'stable commit unsupported on this fixture', (0, 1, 0, 0), (0, 0, 0, 0)),
+    ):
+        path = f'mnt/{name}'
+        before = snapshot(vm, out, name)
+        command(vm, f'./6.out write {path} B', 'TWRITE ok')
+        difference(vm, out, name, before, (1, 0, 0, 0), 'ordinary Twrite')
+
+        before = snapshot(vm, out, name)
+        if name == 'failed':
+            output = command(vm, f'./6.out raw {name}', failure=True)
+            require(f'RAW error: {result}' in output, 'injected raw flush failure was not detected')
+        else:
+            command(vm, f'./6.out raw {name}', 'RAW ok')
+        difference(vm, out, name, before, raw_delta, 'raw SYNCHRONIZE CACHE')
+
+        command(vm, f'./6.out write {path} C', 'TWRITE ok')
+        before = snapshot(vm, out, name)
+        reply = 'TWSTAT ok' if result == 'ok' else f'TWSTAT error: {result}'
+        command(vm, f"./6.out commit {path} '{result}'", reply)
+        difference(vm, out, name, before, commit_delta, 'unchanged Twstat')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', required=True, type=Path)
+    parser.add_argument('--image', required=True, type=Path)
+    args = parser.parse_args()
+    out = args.out.resolve()
+    if ROOT in (out, *out.parents):
+        parser.error('--out must be outside the repository')
+    out.mkdir(parents=True, exist_ok=False)
+
+    boot = out / 'boot.img'
+    subprocess.check_call(['cp', '--reflink=auto', '--sparse=always', args.image, boot])
+    runpy.run_path(str(ROOT / 'tools/native-amd64/boottest'))['esp_ini'](str(boot), str(out))
+    transfer = vm9.tar_levylle(str(out / 'in.img'), [('probe.c', __file__ + '.c')])
+    drives = data_drives(out)
+    print('AHCI data drives:', ' '.join(drives), flush=True)
+    print('writeback: host page cache, flush forwarded; unsafe: host page cache, flush ignored',
+          flush=True)
+    vm = TracedVM([(str(boot), 'raw', False, 'hd'), (transfer, 'raw', False, 'hd')],
+                  vm9.Ovmf.etsi(), str(out / 'guest.log'), ylim=drives, qmp=True)
+    try:
+        vm.kaynnista()
+        vm9.kaynnista_9front(vm, 300)
+        print(f'QEMU acceleration: {vm.qmp("query-kvm")}', flush=True)
+        vm.aja(f'mkdir {GUEST} && ramfs -m {GUEST}')
+        command(vm, 'tar xf /dev/sdE1/data && 6c probe.c && 6l probe.6')
+        command(vm, './6.out serve && mkdir mnt && mount /srv/lbafsstorage mnt')
+        verify_flushes(vm, out)
+        before = device_stats(vm, 'torn')
+        output = command(vm, './6.out tear')
+        reply = re.search(r'^TORN write=(-?\d+)$', output, re.M)
+        require(reply is not None, 'missing guest pwrite result')
+        after = device_stats(vm, 'torn')
+        write_errors = after['failed_wr_operations'] - before['failed_wr_operations']
+        print(f'torn backend write errors={write_errors}', flush=True)
+        require(write_errors == 1, 'expected one QEMU write error during split 4 KiB write')
+        for field in ('flush_operations', 'failed_flush_operations'):
+            require(after[field] == before[field], 'unexpected flush during torn write')
+        if int(reply[1]) == BLOCK:
+            print('AHCI reported full pwrite success despite the QEMU write error', flush=True)
+        # The guest has reached the selected cut and submits no further data I/O.
+        vm.proc.kill()
+        require(vm.proc.wait(15) == -signal.SIGKILL, 'QEMU did not exit at the interruption point')
+    finally:
+        vm.tapa()
+
+    for name, expected in (('ordered', b'C' * BLOCK),
+                           ('torn', b'N' * TORN_PREFIX + b'O' * (BLOCK - TORN_PREFIX))):
+        with (out / f'{name}.img').open('rb') as disk:
+            disk.seek(BLOCK)
+            observed = disk.read(BLOCK)
+        require(observed == expected, f'{name}: unexpected block after QEMU interruption')
+    print('TORN prefix=1536 suffix=2560 after QEMU SIGKILL; host page cache survived', flush=True)
+    print('LBAFS-STORAGE-PASS', flush=True)
+
+
+if __name__ == '__main__':
+    main()
