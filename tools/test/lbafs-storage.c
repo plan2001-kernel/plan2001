@@ -214,7 +214,7 @@ main(int argc, char **argv)
 				sysfatal("wrong data in read control");
 		print("READ control ok\n");
 	}else if(argc == 2 && strcmp(argv[1], "read-fault") == 0){
-		fd = opendisk(&probes[nelem(probes)-1]);
+		fd = opendisk(&probes[2]);
 		n = pread(fd, buf, sizeof buf, Offset + Block);
 		print("READ fault=%ld: %r\n", n);
 	}else if(argc == 2 && strcmp(argv[1], "tear") == 0){

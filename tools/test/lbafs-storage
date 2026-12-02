@@ -40,16 +40,15 @@ def data_drives(out):
             disk.seek(BLOCK)
             disk.write(b'O' * BLOCK)
         config = f'file={image}'
-        if name in ('failed', 'torn'):
+        if name != 'ordered':
             rules = out / f'{name}.conf'
             rule = 'event = "flush_to_disk"\n'
             if name == 'torn':
-                write_sector = (BLOCK + TORN_PREFIX) // SECTOR
-                read_sector = (2 * BLOCK) // SECTOR
-                rule = (f'event = "write_aio"\nsector = "{write_sector}"\n'
-                        'errno = "5"\n'
-                        '[inject-error]\n'
-                        f'event = "read_aio"\nsector = "{read_sector}"\n')
+                sector = (BLOCK + TORN_PREFIX) // SECTOR
+                rule = f'event = "write_aio"\nsector = "{sector}"\n'
+            elif name == 'ignored':
+                sector = (2 * BLOCK) // SECTOR
+                rule = f'event = "read_aio"\nsector = "{sector}"\n'
             rules.write_text('[inject-error]\n' + rule + 'errno = "5"\n')
             config = f'file=blkdebug:{rules}:{image}'
             if name == 'torn':
@@ -133,7 +132,9 @@ def verify_flushes(vm, out):
             command(vm, f'./6.out raw {name}', 'RAW ok')
         difference(vm, out, name, before, raw_delta, 'raw SYNCHRONIZE CACHE')
 
-        command(vm, f'./6.out write {path} C', 'TWRITE ok')
+        # A failed flush leaves the original write pending for the next flush.
+        if name != 'failed':
+            command(vm, f'./6.out write {path} C', 'TWRITE ok')
         before = snapshot(vm, out, name)
         reply = 'TWSTAT ok' if result == 'ok' else f'TWSTAT error: {result}'
         command(vm, f"./6.out commit {path} '{result}'", reply)
@@ -169,11 +170,11 @@ def main():
         command(vm, './6.out serve && mkdir mnt && mount /srv/lbafsstorage mnt')
         verify_flushes(vm, out)
         command(vm, './6.out read-ok', 'READ control ok')
-        before = device_stats(vm, 'torn')
+        before = device_stats(vm, 'ignored')
         output = command(vm, './6.out read-fault')
         require(re.search(r'^READ fault=-1: .+', output, re.M),
                 'native pread did not report the injected read failure')
-        after = device_stats(vm, 'torn')
+        after = device_stats(vm, 'ignored')
         require(after['failed_rd_operations'] - before['failed_rd_operations'] == 1,
                 'expected one QEMU read error')
 
