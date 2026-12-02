@@ -73,6 +73,7 @@ jobs:
           grep -Fx LBAFS-SMOKE-PASS "$RUNNER_TEMP/native-test/smoke.log"
           grep -Fx LBAFS-HIERARCHY-PASS "$RUNNER_TEMP/native-test/smoke.log"
           grep -Fx LBAFS-LARGE-PASS "$RUNNER_TEMP/native-test/smoke.log"
+          grep -Fx LBAFS-NAMESPACE-PASS "$RUNNER_TEMP/native-test/smoke.log"
       - name: Upload native test logs
         if: always()
         uses: actions/upload-artifact@v4

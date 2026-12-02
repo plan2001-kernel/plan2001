@@ -38,18 +38,18 @@ def main():
     try:
         vm9.kaynnista_9front(vm, 300)
         commands = [
-            'mkdir -p /tmp/lbatest && ramfs -m /tmp/lbatest && cd /tmp/lbatest && tar xf /dev/sdE1/data',
-            'cd /tmp/lbatest/lbafs; objtype=amd64 mk',
-            'cd /tmp/lbatest/lbafs; rc smoke.rc /tmp/lbatest/lbafs/6.out',
-            'cd /tmp/lbatest/lbafs; rc hierarchy.rc /tmp/lbatest/lbafs/6.out',
+            ('mkdir -p /tmp/lbatest && ramfs -m /tmp/lbatest && cd /tmp/lbatest && tar xf /dev/sdE1/data', 120, None),
+            ('cd /tmp/lbatest/lbafs; objtype=amd64 mk', 120, None),
         ]
-        commands.append('cd /tmp/lbatest/lbafs; rc large.rc /tmp/lbatest/lbafs/6.out')
-        for command in commands:
+        for suite, timeout in [('smoke', 120), ('hierarchy', 120), ('large', 900), ('namespace', 120)]:
+            commands.append((f'cd /tmp/lbatest/lbafs; rc {suite}.rc /tmp/lbatest/lbafs/6.out',
+                             timeout, f'LBAFS-{suite.upper()}-PASS'))
+        for command, timeout, marker in commands:
             print('native:', command, flush=True)
-            output, _ = vm.aja(command, 900 if 'large.rc' in command else 120)
+            output, _ = vm.aja(command, timeout)
             print(output, end='', flush=True)
-        if 'LBAFS-LARGE-PASS' not in output:
-            raise vm9.VirheVM('guest did not report large-file test success')
+            if marker and marker not in output.splitlines():
+                raise vm9.VirheVM(f'guest did not report {marker}')
     finally:
         vm.sammuta()
 

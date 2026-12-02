@@ -1,0 +1,31 @@
+#!/bin/rc
+rfork ne
+fn fail { echo lbafs-namespace: $* >[1=2]; exit fail }
+fn stop {
+	rm /srv/$1 || fail remove-service
+	@{
+		for(i in 1 2 3 4 5){
+			if(grep '^LBAFS-STOP$' $2 >/dev/null) exit
+			sleep 1
+		}
+		cat $2 >[1=2]
+		exit fail
+	} || fail 'server did not stop' $1
+}
+if(! ~ $#* 1) fail 'usage: rc namespace.rc /path/to/6.out'
+server=$1
+testprog=`{pwd}^/namespace-test
+6c namespace.c || fail compile-test
+6l -o $testprog namespace.6 || fail link-test
+mkdir -p /tmp/lbafs-namespace || fail mkdir
+ramfs -m /tmp/lbafs-namespace || fail ramfs
+cd /tmp/lbafs-namespace
+dd -if /dev/zero -of disk -bs 4096 -count 64 >[2]/dev/null || fail image
+mkdir mnt union || fail mount-points
+$server -f -s lbafs-namespace disk >[2]initial.log || fail server
+$testprog exercise /srv/lbafs-namespace || fail exercise
+stop lbafs-namespace initial.log
+$server -s lbafs-namespace-restart disk >[2]restart.log || fail restart
+$testprog restart /srv/lbafs-namespace-restart || fail restart-test
+stop lbafs-namespace-restart restart.log
+echo LBAFS-NAMESPACE-PASS
