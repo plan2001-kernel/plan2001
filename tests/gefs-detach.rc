@@ -1,23 +1,24 @@
 #!/bin/rc
-# Run against a fresh disposable GEFS service with no other main attachments.
+# Use a fresh disposable service with no other attachments. Run each phase
+# in a separate 9pterm -c session, waiting for the previous one to exit.
 rfork ne
-if(! ~ $#* 1){
-	echo 'usage: gefs-detach.rc /srv/disposable-gefs' >[1=2]
+if(! ~ $#* 2 || ! ~ $2 remove recreate verify){
+	echo 'usage: gefs-detach.rc /srv/disposable-gefs remove|recreate|verify' >[1=2]
 	exit usage
 }
-srv=$1
-mount -c $srv /n/gefstest || exit mount
-mount $srv /n/gefsadm adm || exit admin
+mount -c $1 /n/gefstest || exit mount
 cd /n/gefstest || exit cd
-mkdir bench && echo sync >/n/gefsadm/ctl && rm bench || exit setup
-if(test -e bench) exit remove
-cd / || exit cd
-unmount /n/gefstest || exit detach
-mount -c $srv /n/gefstest || exit reattach
-if(test -e /n/gefstest/bench) exit stale
-mkdir /n/gefstest/bench && echo retained >/n/gefstest/bench/msg || exit create
-unmount /n/gefstest || exit detach
-mount -c $srv /n/gefstest || exit reattach
-if(! ~ `{cat /n/gefstest/bench/msg} retained) exit lost
-echo sync >/n/gefsadm/ctl && rm /n/gefstest/bench/msg /n/gefstest/bench || exit cleanup
+switch($2){
+case remove
+	mount $1 /n/gefsadm adm || exit admin
+	mkdir bench && echo sync >/n/gefsadm/ctl && rm bench || exit setup
+	if(test -e bench) exit remove
+case recreate
+	if(test -e bench) exit stale
+	mkdir bench && echo retained >bench/msg || exit create
+case verify
+	if(! ~ `{cat bench/msg} retained) exit lost
+	mount $1 /n/gefsadm adm || exit admin
+	echo sync >/n/gefsadm/ctl && rm bench/msg bench || exit cleanup
+}
 exit ''
