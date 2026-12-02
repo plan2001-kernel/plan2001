@@ -5,8 +5,11 @@ on:
     paths:
       - 'sys/src/cmd/lbafs/**'
       - 'tools/test/lbafs'
+      - 'tools/test/lbafs-ahci-image'
       - 'tools/test/lbafs-storage*'
       - 'tools/native-amd64/ci-image'
+      - 'patches/9front/sdiahci-*.diff'
+      - 'patches/9front/series'
       - '.github/workflows/room-events.yml'
   pull_request:
     paths:
@@ -72,10 +75,16 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/native-test"
           tools/native-amd64/ci-image > "$RUNNER_TEMP/native-test/image.path"
+      - name: Build patched kernel in Plan2001 AMD64 QEMU
+        if: github.event_name != 'workflow_dispatch' || !inputs.filesystem_benchmark
+        run: |
+          tools/test/lbafs-ahci-image --out "$RUNNER_TEMP/lbafs-kernel" --image "$(cat "$RUNNER_TEMP/native-test/image.path")" > "$RUNNER_TEMP/native-test/patched-image.path"
       - name: Build and smoke test in Plan2001 AMD64 QEMU
         run: |
           set -o pipefail
-          tools/test/lbafs --out "$RUNNER_TEMP/lbafs-guest" --image "$(cat "$RUNNER_TEMP/native-test/image.path")" 2>&1 | tee "$RUNNER_TEMP/native-test/smoke.log"
+          image_path="$RUNNER_TEMP/native-test/patched-image.path"
+          if [ ! -f "$image_path" ]; then image_path="$RUNNER_TEMP/native-test/image.path"; fi
+          tools/test/lbafs --out "$RUNNER_TEMP/lbafs-guest" --image "$(cat "$image_path")" 2>&1 | tee "$RUNNER_TEMP/native-test/smoke.log"
           grep -Fx LBAFS-SMOKE-PASS "$RUNNER_TEMP/native-test/smoke.log"
           grep -Fx LBAFS-HIERARCHY-PASS "$RUNNER_TEMP/native-test/smoke.log"
           grep -Fx LBAFS-LARGE-PASS "$RUNNER_TEMP/native-test/smoke.log"
@@ -90,7 +99,7 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends strace
           set -o pipefail
-          tools/test/lbafs-storage --out "$RUNNER_TEMP/lbafs-storage" --image "$(cat "$RUNNER_TEMP/native-test/image.path")" 2>&1 | tee "$RUNNER_TEMP/native-test/storage.log"
+          tools/test/lbafs-storage --out "$RUNNER_TEMP/lbafs-storage" --image "$(cat "$RUNNER_TEMP/native-test/patched-image.path")" 2>&1 | tee "$RUNNER_TEMP/native-test/storage.log"
       - name: Upload native test logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -98,6 +107,7 @@ jobs:
           name: native-amd64-lbafs-${{ github.run_id }}
           path: |
             ${{ runner.temp }}/native-test/*.log
+            ${{ runner.temp }}/lbafs-kernel/*.log
             ${{ runner.temp }}/lbafs-guest/*.log
             ${{ runner.temp }}/lbafs-storage/*.log*
             ${{ runner.temp }}/fsbench/*.csv

@@ -124,6 +124,11 @@ sdiahci-reset-drdy.diff
 		with BSY clear is now taken as ready after Mphywait (2 s),
 		and IDENTIFY decides.  2026-11-28.
 
+sdiahci-bio-status.diff
+		pc/sdiahci.c: count ATA DMA sectors only after SDok.
+		Retry SDretry and report other completion statuses as I/O
+		errors, including SDcheck on a failed read or write.
+
 kbdfs-cooked-input.diff
 		aux/kbdfs: ctlproc handed each cooked-mode rune to lineproc
 		with nbsend on the unbuffered cook channel.  After a newline

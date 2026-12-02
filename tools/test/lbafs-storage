@@ -44,8 +44,12 @@ def data_drives(out):
             rules = out / f'{name}.conf'
             rule = 'event = "flush_to_disk"\n'
             if name == 'torn':
-                sector = (BLOCK + TORN_PREFIX) // SECTOR
-                rule = f'event = "write_aio"\nsector = "{sector}"\n'
+                write_sector = (BLOCK + TORN_PREFIX) // SECTOR
+                read_sector = (2 * BLOCK) // SECTOR
+                rule = (f'event = "write_aio"\nsector = "{write_sector}"\n'
+                        'errno = "5"\n'
+                        '[inject-error]\n'
+                        f'event = "read_aio"\nsector = "{read_sector}"\n')
             rules.write_text('[inject-error]\n' + rule + 'errno = "5"\n')
             config = f'file=blkdebug:{rules}:{image}'
             if name == 'torn':
@@ -54,7 +58,7 @@ def data_drives(out):
         options += [
             '-drive', f'{config},format=raw,if=none,id=d{port},cache={cache},aio=threads',
             '-device', (f'ide-hd,drive=d{port},bus=ahci.{port},'
-                        'logical_block_size=512,physical_block_size=512,werror=report'),
+                        'logical_block_size=512,physical_block_size=512,rerror=report,werror=report'),
         ]
     return options
 
@@ -164,9 +168,18 @@ def main():
         command(vm, 'tar xf /dev/sdE1/data && 6c probe.c && 6l probe.6')
         command(vm, './6.out serve && mkdir mnt && mount /srv/lbafsstorage mnt')
         verify_flushes(vm, out)
+        command(vm, './6.out read-ok', 'READ control ok')
+        before = device_stats(vm, 'torn')
+        output = command(vm, './6.out read-fault')
+        require(re.search(r'^READ fault=-1: .+', output, re.M),
+                'native pread did not report the injected read failure')
+        after = device_stats(vm, 'torn')
+        require(after['failed_rd_operations'] - before['failed_rd_operations'] == 1,
+                'expected one QEMU read error')
+
         before = device_stats(vm, 'torn')
         output = command(vm, './6.out tear')
-        reply = re.search(r'^TORN write=(-?\d+)$', output, re.M)
+        reply = re.search(r'^TORN write=(-?\d+): .+', output, re.M)
         require(reply is not None, 'missing guest pwrite result')
         after = device_stats(vm, 'torn')
         write_errors = after['failed_wr_operations'] - before['failed_wr_operations']
@@ -174,8 +187,6 @@ def main():
         require(write_errors == 1, 'expected one QEMU write error during split 4 KiB write')
         for field in ('flush_operations', 'failed_flush_operations'):
             require(after[field] == before[field], 'unexpected flush during torn write')
-        if int(reply[1]) == BLOCK:
-            print('AHCI reported full pwrite success despite the QEMU write error', flush=True)
         # The guest has reached the selected cut and submits no further data I/O.
         vm.proc.kill()
         require(vm.proc.wait(15) == -signal.SIGKILL, 'QEMU did not exit at the interruption point')
@@ -189,6 +200,7 @@ def main():
             observed = disk.read(BLOCK)
         require(observed == expected, f'{name}: unexpected block after QEMU interruption')
     print('TORN prefix=1536 suffix=2560 after QEMU SIGKILL; host page cache survived', flush=True)
+    require(reply[1] == '-1', f'native pwrite returned {reply[1]} on an injected write error')
     print('LBAFS-STORAGE-PASS', flush=True)
 
 

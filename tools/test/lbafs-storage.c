@@ -205,13 +205,25 @@ main(int argc, char **argv)
 		if(synccache(&probes[i]) < 0)
 			sysfatal("RAW error: %r");
 		print("RAW ok\n");
+	}else if(argc == 2 && strcmp(argv[1], "read-ok") == 0){
+		fd = opendisk(&probes[0]);
+		if(pread(fd, buf, sizeof buf, Offset) != sizeof buf)
+			sysfatal("read control: %r");
+		for(i = 0; i < sizeof buf; i++)
+			if(buf[i] != 'C')
+				sysfatal("wrong data in read control");
+		print("READ control ok\n");
+	}else if(argc == 2 && strcmp(argv[1], "read-fault") == 0){
+		fd = opendisk(&probes[nelem(probes)-1]);
+		n = pread(fd, buf, sizeof buf, Offset + Block);
+		print("READ fault=%ld: %r\n", n);
 	}else if(argc == 2 && strcmp(argv[1], "tear") == 0){
 		fd = opendisk(&probes[nelem(probes)-1]);
 		memset(buf, 'N', sizeof buf);
 		n = pwrite(fd, buf, sizeof buf, Offset);
-		print("TORN write=%ld\n", n);
+		print("TORN write=%ld: %r\n", n);
 		/* The host checks the backend error and image at this interruption point. */
 	}else
-		sysfatal("usage: lbafs-storage serve | write file byte | commit file result | raw fixture | tear");
+		sysfatal("usage: lbafs-storage serve | write file byte | commit file result | raw fixture | read-ok | read-fault | tear");
 	exits(nil);
 }
