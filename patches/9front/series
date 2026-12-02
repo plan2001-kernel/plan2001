@@ -45,3 +45,4 @@ pc64-wg.diff			integration	local
 
 kbdfs-text-terminal.diff	integration	local
 keyfs-admin-service.diff	integration	local
+gefs-detach.diff                fix local
