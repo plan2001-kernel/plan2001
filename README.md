@@ -74,18 +74,28 @@ The user chooses what to start. Opening a URL starts that URL's system; selectin
 
 - The initial native AMD64 path is accepted only when UEFI firmware -> Plan2001 EFI loader -> valid BootInfo v1 -> **9front AMD64 kernel -> 9front init -> usable 9front userland** works, including an installed offline UEFI/ESP boot. Loader messages or coloured framebuffer marks alone do not meet acceptance.
 - The existing WASM32 build and browser boot must remain functional, including its existing UI, process execution, Rio input/touch semantics, OPFS and ISO/live workflow.
-- Run targeted builds and smoke/integration tests **locally**. For QEMU KVM with TCG fallback use `-machine accel=kvm:tcg` (or `-accel kvm -accel tcg` where supported), **not** `-accel kvm:tcg`. Include OVMF for AMD64 UEFI tests and Chromium for browser tests. Do not commit diagnostic artifacts. CI stays disabled.
+- Run targeted builds and smoke/integration tests **locally**. For QEMU KVM with TCG fallback use `-machine accel=kvm:tcg` (or `-accel kvm -accel tcg` where supported), **not** `-accel kvm:tcg`. Include OVMF for AMD64 UEFI tests and Chromium for browser tests. Do not commit diagnostic artifacts. Prefer Actions for repeatable tests.
 - ARM64 and RISC-V64 are separate later milestones, with explicit build/boot acceptance on their chosen QEMU platforms. Neither is a blocker for AMD64/WASM32 consolidation.
+
+### Isolated filesystem research
+
+On `research/lbafs`, the disposable-image userspace experiment uses 4096-byte
+blocks, an allocation bitmap, and OIDs equal to object block addresses relative
+to the volume. Its first milestone is one root directory and small files whose
+metadata and bytes share one block, served through native lib9p. It uses the
+existing native compiler and kernel interfaces; it must not replace the root
+filesystem. Large-file mappings, recovery, durability and performance work are
+outside this minimal milestone.
 
 ## Continuous integration policy
 
-**CI is disabled until the project owner explicitly decides to enable it.** There are no GitHub Actions workflows in the repository, and none are to be created, enabled or imported during normal development or migration.
-
-- Agents must complete assigned software work without requesting CI decisions or pausing for CI approval. Integration tasks may be developed concurrently on isolated branches, with shared ABI ownership assigned to exactly one branch; a single integration owner merges and tests the combined result after the individual branches are ready.
-- Agents may write, update and run appropriate **local tests**, but must not create GitHub Actions workflows, automatic test triggers, required CI checks, matrices or external CI pipelines.
-- No feature-branch or temporary CI workflows are permitted while CI is disabled. Do not import CI configuration from the source repositories.
-- If the owner later enables CI, prefer one centrally maintained minimal workflow; its scope and triggers must be defined by the owner separately.
-- Do not commit logs, reports, screenshots, hashes or other work documentation to the repository.
+The owner has enabled GitHub Actions for focused builds and functional tests.
+Prefer Actions for feasible repeatable builds, correctness tests, regression
+tests and benchmarks. Reuse one centrally maintained workflow and the native
+AMD64 QEMU tooling and verified caches; do not build unrelated architectures.
+Keep heavier repeated benchmarks manually triggered. Upload useful logs and
+measurements as Actions artifacts, never tracked work documents. Missing native
+bootstrap inputs must fail explicitly; CI does not authorize merging or deployment.
 
 ## Repository and agent policy
 

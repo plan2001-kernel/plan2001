@@ -10,17 +10,14 @@ Read the root README.md before making changes. It is the **sole authoritative st
 4. **Keep changes narrowly scoped.** Import only explicitly approved additions, placing them within the original 9front structure. Share BootInfo and necessary boot logic without imposing a full UEFI emulator on the browser.
 5. **Keep technical information where it belongs.** Source comments, build instructions required to operate the software, and interface definitions are allowed when technically necessary. They must not turn into records of agent activity. Goals belong only in README.md.
 
-## CI: disabled
+## CI: enabled
 
-**CI IS DISABLED. Do not create, enable, modify, import or run GitHub Actions workflows or any other automated CI pipelines.** This prohibition applies to `main`, feature branches, and migrations from other repositories. Do not copy existing source-repository workflow directories.
-
-1. **Complete the assigned task autonomously.** Never stop work to request CI approval; simply leave CI disabled and finish the coding task.
-2. **Test locally.** Create and run relevant tests as ordinary source files or scripts when needed. Do not convert them to automatic CI jobs.
-3. **Do not create temporary or branch-specific workflows.** No `.github/workflows/` files are permitted while CI remains disabled.
-4. **Only an explicit project-owner decision to enable CI may change this policy.** If CI is enabled later, the default design is one small centrally controlled workflow, not feature-by-feature CI.
-5. **Do not bypass repository protections or weaken tests to finish a task.** Report an external blocker in the final response if it cannot be resolved without changing policy.
-6. **No CI artifacts or work documentation in Git.** Do not commit test output, screenshots, hashes, logs or task reports.
-
-**CI is not a dependency for completing software tasks.**
+The owner has enabled GitHub Actions for focused builds and functional tests.
+Reuse the centrally maintained workflow and existing native AMD64 QEMU tools
+and verified caches. Prefer Actions for feasible repeatable builds, correctness
+and regression tests, and benchmarks. Keep repeated benchmarks manually triggered.
+Upload logs and measurements as Actions artifacts, never tracked files. Do not
+build unrelated architectures, weaken tests, merge or deploy without approval.
+Report missing bootstrap inputs or runner constraints explicitly.
 
 The repository must contain **software and its current requirements**, not a history of how agents worked on it.

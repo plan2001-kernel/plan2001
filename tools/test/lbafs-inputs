@@ -1,0 +1,91 @@
+#!/usr/bin/env python3
+"""Prepare verified existing native inputs for tools/test/lbafs in Actions.
+
+Provision PLAN2001_SMOKE_IMAGE_URL (HTTPS) and PLAN2001_SMOKE_IMAGE_SHA256 as
+repository variables for an existing disposable UEFI Plan2001 AMD64 raw image.
+The image must be compatible with this branch's native-amd64/vm9.py tooling.
+This helper never builds a substitute bootstrap or modifies the supplied image.
+The native toolchain comes from the independently pinned release ISO.
+"""
+import gzip
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import urllib.request
+
+
+def digest(path):
+    h = hashlib.sha256()
+    with path.open('rb') as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download(url, path):
+    if not url.startswith('https://'):
+        raise ValueError('native input download requires an HTTPS URL')
+    # Reject redirects to unencrypted transports as well.
+    with urllib.request.urlopen(url, timeout=60) as response:
+        if not response.url.startswith('https://'):
+            raise ValueError('native input redirected outside HTTPS')
+        with path.open('wb') as stream:
+            shutil.copyfileobj(response, stream)
+
+
+def main():
+    cache = Path(os.environ['PLAN2001_CACHE'])
+    cache.mkdir(parents=True, exist_ok=True)
+    image = cache / 'plan2001-amd64.img'
+    expected = os.environ.get('PLAN2001_SMOKE_IMAGE_SHA256', '')
+    if not re.fullmatch('[0-9a-fA-F]{64}', expected):
+        raise ValueError('native AMD64 bootstrap unavailable: configure repository variables '
+                         'PLAN2001_SMOKE_IMAGE_URL and PLAN2001_SMOKE_IMAGE_SHA256 for an '
+                         'existing Plan2001 UEFI raw image. tools/native-amd64/build and '
+                         'mkimage require a pre-existing base.qcow2; the repository does not '
+                         'provide its bootstrap. No substitute environment was used.')
+    if not image.exists():
+        url = os.environ.get('PLAN2001_SMOKE_IMAGE_URL', '')
+        if not url:
+            raise ValueError('native image cache miss and PLAN2001_SMOKE_IMAGE_URL is unset')
+        partial = image.with_suffix('.part')
+        download(url, partial)
+        if digest(partial) != expected.lower():
+            raise ValueError('native image SHA256 mismatch')
+        partial.replace(image)
+    if digest(image) != expected.lower():
+        raise ValueError('cached native image SHA256 mismatch')
+    print('Verified existing Plan2001 AMD64 UEFI image', flush=True)
+    conf = {}
+    for line in (Path(__file__).resolve().parents[1] / 'release.conf').read_text().splitlines():
+        if line and not line.startswith('#'):
+            key, value = line.split('=', 1)
+            for variable, replacement in conf.items():
+                value = value.replace('$' + variable, replacement)
+            conf[key] = value
+    iso = cache / conf['ISO']
+    if not iso.exists():
+        compressed = cache / (conf['ISO'] + '.gz.part')
+        download(conf['URL'].replace('http://', 'https://', 1), compressed)
+        if digest(compressed) != conf['ISO_GZ_SHA256']:
+            raise ValueError('pinned compressed ISO SHA256 mismatch')
+        partial = iso.with_suffix('.part')
+        with gzip.open(compressed, 'rb') as source, partial.open('wb') as dest:
+            shutil.copyfileobj(source, dest)
+        if digest(partial) != conf['ISO_SHA256']:
+            raise ValueError('pinned ISO SHA256 mismatch')
+        partial.replace(iso)
+        compressed.unlink()
+    if digest(iso) != conf['ISO_SHA256']:
+        raise ValueError('cached pinned ISO SHA256 mismatch')
+    print('Verified pinned native compiler/toolchain ISO', flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

@@ -1,0 +1,89 @@
+name: Plan2001 checks
+on:
+  push:
+    branches: [research/lbafs]
+    paths:
+      - 'sys/src/cmd/lbafs/**'
+      - 'tools/test/lbafs*'
+      - '.github/workflows/room-events.yml'
+  pull_request:
+    paths:
+      - 'sys/src/cmd/jsio/**'
+      - 'sys/src/cmd/ethergw/**'
+      - 'sys/src/9/wasm32/jsfs.js'
+      - 'tests/issue76-jsfs.test.mjs'
+      - '.github/workflows/room-events.yml'
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        options: [room, lbafs]
+        default: lbafs
+        description: Focused test suite
+permissions:
+  contents: read
+jobs:
+  focused:
+    if: github.event_name == 'pull_request' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'room')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check JSFS wait and disconnect
+        run: node --test tests/issue76-jsfs.test.mjs
+      - name: Protect CWFS and kernel from Room changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          git diff --name-only "$BASE...$HEAD" > /tmp/room-changed
+          cat /tmp/room-changed
+          if grep -E '(^patches/9front/|(^|/)cwfs/|^sys/src/9/)' /tmp/room-changed | grep -v '^sys/src/9/wasm32/jsfs.js$'; then
+            echo "Unexpected kernel or upstream patch change"
+            exit 1
+          fi
+  lbafs:
+    if: github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.suite == 'lbafs')
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PLAN2001_CACHE: ${{ runner.temp }}/plan2001-cache
+      PLAN9WASM32_CACHE: ${{ runner.temp }}/plan2001-cache
+      PLAN2001_SMOKE_IMAGE_URL: ${{ vars.PLAN2001_SMOKE_IMAGE_URL }}
+      PLAN2001_SMOKE_IMAGE_SHA256: ${{ vars.PLAN2001_SMOKE_IMAGE_SHA256 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Restore verified native AMD64 inputs
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PLAN2001_CACHE }}
+          key: native-amd64-smoke-v1-${{ runner.os }}-${{ hashFiles('tools/release.conf') }}-${{ vars.PLAN2001_SMOKE_IMAGE_SHA256 }}
+      - name: Prepare existing native AMD64 image and pinned toolchain ISO
+        run: |
+          mkdir -p "$RUNNER_TEMP/lbafs-results"
+          set -o pipefail
+          python3 tools/test/lbafs-inputs 2>&1 | tee "$RUNNER_TEMP/lbafs-results/inputs.log"
+      - name: Install native QEMU test environment
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf mtools
+      - name: Native AMD64 build and QEMU smoke acceptance
+        run: |
+          set -o pipefail
+          python3 tools/test/lbafs --out "$RUNNER_TEMP/lbafs-guest" --image "$PLAN2001_CACHE/plan2001-amd64.img" 2>&1 | tee "$RUNNER_TEMP/lbafs-results/smoke.log"
+          grep -Fx 'LBAFS-SMOKE-PASS' "$RUNNER_TEMP/lbafs-results/smoke.log"
+      - name: Upload native logs and measurements
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lbafs-amd64-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/lbafs-results/*.log
+            ${{ runner.temp }}/lbafs-guest/*.log
+          if-no-files-found: warn
+          retention-days: 14
