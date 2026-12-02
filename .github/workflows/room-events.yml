@@ -6,13 +6,23 @@ on:
       - 'sys/src/cmd/ethergw/**'
       - 'sys/src/9/wasm32/jsfs.js'
       - 'tests/issue76-jsfs.test.mjs'
+      - 'patches/9front/sdiahci-*.diff'
+      - 'tools/test/ahci*'
+      - 'tools/native-amd64/ci-image'
       - '.github/workflows/room-events.yml'
   workflow_dispatch:
+    inputs:
+      native_ahci:
+        description: Run the native AMD64 AHCI regression
+        type: boolean
+        default: false
 permissions:
   contents: read
 jobs:
   focused:
     runs-on: ubuntu-latest
+    outputs:
+      ahci: ${{ steps.paths.outputs.ahci }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -20,15 +30,65 @@ jobs:
           persist-credentials: false
       - name: Check JSFS wait and disconnect
         run: node --test tests/issue76-jsfs.test.mjs
-      - name: Protect CWFS and kernel from Room changes
+      - name: Select focused PR checks
+        id: paths
         if: github.event_name == 'pull_request'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}
         run: |
-          git diff --name-only "$BASE...$HEAD" > /tmp/room-changed
-          cat /tmp/room-changed
-          if grep -E '(^patches/9front/|(^|/)cwfs/|^sys/src/9/)' /tmp/room-changed | grep -v '^sys/src/9/wasm32/jsfs.js$'; then
-            echo "Unexpected kernel or upstream patch change"
-            exit 1
+          git diff --name-only "$BASE...$HEAD" > /tmp/pr-changed
+          cat /tmp/pr-changed
+          if grep -Eq '^(patches/9front/sdiahci-.*\.diff|tools/test/ahci(-image|\.c)?|tools/native-amd64/ci-image)$' /tmp/pr-changed; then
+            echo 'ahci=true' >> "$GITHUB_OUTPUT"
           fi
+      - name: Protect CWFS and kernel from Room changes
+        if: github.event_name == 'pull_request'
+        env:
+          AHCI: ${{ steps.paths.outputs.ahci }}
+        run: |
+          if grep -E '(^patches/9front/|(^|/)cwfs/|^sys/src/9/)' /tmp/pr-changed | grep -v '^sys/src/9/wasm32/jsfs.js$'; then
+            if [ "$AHCI" != true ] || grep -Eqv '^(patches/9front/(sdiahci-[^/]+\.diff|README|series)|tools/test/ahci(-image|\.c)?|tools/native-amd64/ci-image|\.github/workflows/room-events\.yml)$' /tmp/pr-changed; then
+              echo "Unexpected kernel or upstream patch change"
+              exit 1
+            fi
+          fi
+  native-amd64-ahci:
+    needs: focused
+    if: needs.focused.outputs.ahci == 'true' || (github.event_name == 'workflow_dispatch' && inputs.native_ahci)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PLAN2001_TEST_IMAGE_URL: ${{ vars.PLAN2001_TEST_IMAGE_URL }}
+      PLAN2001_TEST_ARCHIVE_SHA256: ${{ vars.PLAN2001_TEST_ARCHIVE_SHA256 }}
+      PLAN2001_TEST_IMAGE_SHA256: ${{ vars.PLAN2001_TEST_IMAGE_SHA256 }}
+      PLAN2001_TEST_IMAGE_CACHE: ${{ github.workspace }}/../native-image-cache
+      PLAN2001_TEST_IMAGE_OUT: ${{ github.workspace }}/../native-test.img
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.PLAN2001_TEST_IMAGE_CACHE }}
+          key: amd64-test-image-${{ vars.PLAN2001_TEST_ARCHIVE_SHA256 }}
+      - name: Install native QEMU test tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf mtools zstd
+      - name: Verify the native image and build the patched kernel
+        run: |
+          image=$(tools/native-amd64/ci-image)
+          tools/test/ahci-image --out "$RUNNER_TEMP/ahci-kernel" --image "$image"
+      - name: Check native devsd DMA error propagation
+        run: tools/test/ahci --out "$RUNNER_TEMP/ahci-test" --image "$RUNNER_TEMP/ahci-kernel/boot.img"
+      - name: Upload native AHCI logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: native-amd64-ahci-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/ahci-kernel/*.log
+            ${{ runner.temp }}/ahci-test/*.log
+          if-no-files-found: warn
+          retention-days: 14

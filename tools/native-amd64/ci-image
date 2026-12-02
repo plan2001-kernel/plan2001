@@ -1,0 +1,69 @@
+#!/usr/bin/env python3
+"""Fetch and verify a versioned disposable native AMD64 QEMU image.
+
+Repository variables PLAN2001_TEST_IMAGE_URL and PLAN2001_TEST_ARCHIVE_SHA256 and PLAN2001_TEST_IMAGE_SHA256
+identify an immutable zstd-compressed raw image made with native-amd64/build and mkimage.
+No production disk, build VM, credential or key is an acceptable input.
+"""
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import urllib.request
+
+
+def sha256(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as source:
+        for chunk in iter(lambda: source.read(1024 * 1024), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def main():
+    url = os.environ.get('PLAN2001_TEST_IMAGE_URL', '')
+    expected = os.environ.get('PLAN2001_TEST_ARCHIVE_SHA256', '').lower()
+    raw_expected = os.environ.get('PLAN2001_TEST_IMAGE_SHA256', '').lower()
+    if (not url.startswith('https://') or not re.fullmatch('[0-9a-f]{64}', expected)
+            or not re.fullmatch('[0-9a-f]{64}', raw_expected)):
+        raise ValueError('configure PLAN2001_TEST_IMAGE_URL (immutable HTTPS) and '
+                         'PLAN2001_TEST_ARCHIVE_SHA256 and PLAN2001_TEST_IMAGE_SHA256 for a sanitized native AMD64 test image')
+    cache = Path(os.environ.get('PLAN2001_TEST_IMAGE_CACHE',
+                                Path.home() / '.cache/plan2001/ci-image'))
+    cache.mkdir(parents=True, exist_ok=True)
+    path = cache / ('amd64-' + expected + '.img.zst')
+    if not path.exists() or sha256(path) != expected:
+        partial = path.with_suffix('.part')
+        try:
+            with urllib.request.urlopen(url, timeout=120) as response:
+                if not response.url.startswith('https://'):
+                    raise ValueError('image redirect left HTTPS')
+                with partial.open('wb') as target:
+                    shutil.copyfileobj(response, target)
+            if sha256(partial) != expected:
+                raise ValueError('native test image SHA256 mismatch')
+            partial.replace(path)
+        finally:
+            partial.unlink(missing_ok=True)
+    import subprocess
+    out = Path(os.environ.get('PLAN2001_TEST_IMAGE_OUT', cache.parent / 'native-test.img'))
+    if not out.exists() or sha256(out) != raw_expected:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        partial = out.with_suffix('.part')
+        try:
+            subprocess.check_call(['zstd', '-q', '-d', '--sparse', '-f', str(path), '-o', str(partial)])
+            if sha256(partial) != raw_expected:
+                raise ValueError('uncompressed native image SHA256 mismatch')
+            partial.replace(out)
+        finally:
+            partial.unlink(missing_ok=True)
+    print(out)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError) as error:
+        sys.exit(str(error))

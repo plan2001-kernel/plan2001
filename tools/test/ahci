@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+"""Exercise native AHCI DMA I/O on disposable AMD64 QEMU data disks."""
+import argparse
+from pathlib import Path
+import re
+import runpy
+import signal
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/native-amd64'))
+import vm9
+
+
+BLOCK = 4096
+SECTOR = 512
+PREFIX = 3 * SECTOR
+FIXTURES = ('control', 'read', 'rmw', 'split')
+
+
+def require(condition, message):
+    if not condition:
+        raise vm9.VirheVM(message)
+
+
+def drives(out):
+    args = []
+    for port, name in enumerate(FIXTURES, start=2):
+        image = out / f'{name}.img'
+        with image.open('xb') as disk:
+            disk.truncate(8 << 20)
+            disk.write(f'AHCI test {name}\n'.encode())
+            disk.seek(BLOCK)
+            disk.write(b'O' * BLOCK)
+        config = f'file={image}'
+        if name != 'control':
+            rules = out / f'{name}.conf'
+            event = 'write_aio' if name == 'split' else 'read_aio'
+            sector = (BLOCK + PREFIX) // SECTOR if name == 'split' else BLOCK // SECTOR
+            rules.write_text(f'[inject-error]\nevent = "{event}"\nsector = "{sector}"\nerrno = "5"\n')
+            config = f'file=blkdebug:{rules}:{image}'
+            if name == 'split':
+                config += f',file.max-transfer={SECTOR}'
+        args += ['-drive', f'{config},format=raw,if=none,id=d{port},cache=writeback',
+                 '-device', (f'ide-hd,drive=d{port},bus=ahci.{port},logical_block_size={SECTOR},'
+                             f'physical_block_size={SECTOR},rerror=report,werror=report')]
+    return args
+
+
+def stats(vm, port):
+    result, = [disk['stats'] for disk in vm.qmp('query-blockstats')
+               if disk.get('device') == f'd{port}']
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', required=True, type=Path, help='AMD64 image with the kernel under test')
+    parser.add_argument('--out', required=True, type=Path)
+    args = parser.parse_args()
+    out = args.out.resolve()
+    if ROOT in (out, *out.parents):
+        parser.error('--out must be outside the repository')
+    out.mkdir(parents=True, exist_ok=False)
+
+    boot = out / 'boot.img'
+    subprocess.check_call(['cp', '--reflink=auto', '--sparse=always', args.image, boot])
+    runpy.run_path(str(ROOT / 'tools/native-amd64/boottest'))['esp_ini'](boot, out)
+    source = Path(__file__).with_suffix('.c').resolve()
+    transfer = vm9.tar_levylle(str(out / 'in.img'), [('ahci.c', str(source))])
+    vm = vm9.Kone([(str(boot), 'raw', False, 'hd'), (transfer, 'raw', False, 'hd')],
+                  vm9.Ovmf.etsi(), str(out / 'guest.log'), ylim=drives(out), qmp=True)
+    replies = {}
+    try:
+        vm.kaynnista()
+        vm9.kaynnista_9front(vm, 300)
+        vm.aja('mkdir -p /tmp/ahci && cd /tmp/ahci && tar xf /dev/sdE1/data')
+        vm.aja('cd /tmp/ahci && 6c ahci.c && 6l ahci.6')
+        for port, name in enumerate(FIXTURES, start=2):
+            output, _ = vm.aja(f'cat /dev/sdE{port}/ctl')
+            require(re.search(r'^geometry \d+ 512(?: |$)', output, re.M),
+                    f'{name}: expected 512-byte logical sectors')
+            before = stats(vm, port)
+            output, _ = vm.aja(f'/tmp/ahci/6.out /dev/sdE{port}/data {name}')
+            print(output, end='', flush=True)
+            replies[name] = output.splitlines()
+            after = stats(vm, port)
+            if name != 'control':
+                field = 'failed_wr_operations' if name == 'split' else 'failed_rd_operations'
+                require(after[field] - before[field] == 1, f'{name}: expected one backend failure')
+            if name == 'rmw':
+                for field in ('wr_operations', 'failed_wr_operations'):
+                    require(after[field] == before[field], 'read-before-write issued a backend write')
+                print('AHCI read-before-write issued no backend write', flush=True)
+        # Inspect the split result after an abrupt VM stop, before any guest sync.
+        vm.proc.kill()
+        require(vm.proc.wait(15) == -signal.SIGKILL, 'QEMU did not stop at the interruption point')
+    finally:
+        vm.tapa()
+
+    for name in FIXTURES:
+        expected = b'O' * BLOCK
+        if name == 'split':
+            expected = b'N' * PREFIX + b'O' * (BLOCK - PREFIX)
+        elif name == 'control':
+            expected = b'N' * 17 + b'X' + b'N' * (BLOCK - 18)
+        with (out / f'{name}.img').open('rb') as disk:
+            disk.seek(BLOCK)
+            require(disk.read(BLOCK) == expected, f'{name}: wrong backing bytes after VM stop')
+    print(f'AHCI split backing block: {PREFIX} new bytes, {BLOCK - PREFIX} old bytes', flush=True)
+    require('AHCI control ok' in replies['control'], 'missing successful I/O control')
+    for name in FIXTURES[1:]:
+        require(f'AHCI {name} result=-1: i/o error' in replies[name],
+                f'{name}: native caller did not receive an I/O error')
+    print('AHCI-IO-ERROR-PASS', flush=True)
+
+
+if __name__ == '__main__':
+    main()
