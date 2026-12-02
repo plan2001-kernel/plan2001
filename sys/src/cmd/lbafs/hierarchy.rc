@@ -30,7 +30,8 @@ if(! ~ `{ls mnt/hundred | wc -l} 100) fail hundred-count
 if(! ~ `{ls mnt/thousand | wc -l} 1000) fail thousand-restart-count
 if(! ~ `{cat mnt/ten/nested/new} data) fail restart-data
 rm mnt/ten/nested/new || fail remove
-rmdir mnt/ten/nested || fail empty-directory-removal
+rm mnt/ten/nested || fail empty-directory-removal
+if(test -e mnt/ten/nested) fail directory-still-present
 unmount mnt || fail final-unmount
 rm /srv/lbafs-hierarchy-restart
 echo LBAFS-HIERARCHY-PASS
