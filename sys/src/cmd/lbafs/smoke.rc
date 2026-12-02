@@ -1,0 +1,29 @@
+#!/bin/rc
+# Run in a private namespace; pass the native 6.out path.
+rfork ne
+fn fail { echo lbafs-smoke: $* >[1=2]; exit fail }
+if(! ~ $#* 1) fail 'usage: rc smoke.rc /path/to/6.out'
+server=$1
+mkdir -p /tmp/lbafs-smoke
+ramfs -m /tmp/lbafs-smoke || fail ramfs
+cd /tmp/lbafs-smoke
+dd -if /dev/zero -of disk -bs 4096 -count 64 >[2]/dev/null || fail image
+$server -f -s lbafs-smoke disk || fail server
+mkdir mnt
+mount -c /srv/lbafs-smoke mnt || fail mount
+echo hello-native >expected
+cp expected mnt/hello || fail create
+ls -l mnt || fail list
+cat mnt/hello || fail read
+cmp expected mnt/hello || fail contents
+echo replacement >mnt/hello || fail overwrite
+echo replacement >expected
+cmp expected mnt/hello || fail truncation
+rm mnt/hello || fail remove
+if(test -e mnt/hello) fail 'file still present'
+echo reused >mnt/new || fail reuse
+cat mnt/new || fail reused-read
+rm mnt/new || fail reused-remove
+unmount mnt || fail unmount
+rm /srv/lbafs-smoke
+echo LBAFS-SMOKE-PASS

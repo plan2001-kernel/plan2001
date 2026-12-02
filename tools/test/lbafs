@@ -1,0 +1,61 @@
+#!/usr/bin/env python3
+"""Local native lbafs test. Requires QEMU, OVMF, mtools and a built Plan2001 image.
+
+Usage: tools/test/lbafs --out /tmp/lbafs-test [--image Plan2001.img]
+The supplied image is copied, never modified. Build and test files use guest
+ramfs. Logs and disposable image copies go exclusively to --out, outside Git.
+"""
+import argparse
+import os
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / 'tools/native-amd64'))
+import vm9
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--out', required=True)
+    parser.add_argument('--image', default=str(Path(vm9.oletus_ulos()) / 'plan2001-amd64.img'))
+    args = parser.parse_args()
+    out = Path(args.out).resolve()
+    if out == root or root in out.parents:
+        parser.error('--out must be outside the repository')
+    out.mkdir(parents=True, exist_ok=True)
+    image = out / 'guest.img'
+    if image.exists():
+        parser.error('use a fresh --out directory (guest.img already exists)')
+    iso = vm9.etsi_iso()
+    subprocess.check_call(['cp', '--reflink=auto', '--sparse=always', args.image, str(image)])
+    runpy.run_path(str(root / 'tools/native-amd64/boottest'))['esp_ini'](str(image), str(out))
+    transfer = vm9.tar_levylle(str(out / 'in.img'), [('lbafs', str(root / 'sys/src/cmd/lbafs'))])
+    vm = vm9.Kone([(str(image), 'raw', False, 'hd'), (iso, 'raw', True, 'cd'),
+                  (transfer, 'raw', False, 'hd')], vm9.Ovmf.etsi(), str(out / 'guest.log'))
+    vm.kaynnista()
+    try:
+        vm9.kaynnista_9front(vm, 300)
+        commands = [
+            'mkdir -p /tmp/lbatest && ramfs -m /tmp/lbatest && cd /tmp/lbatest && tar xf /dev/sdE2/data',
+            '9660srv; mount /srv/9660 /n/dist /dev/sdE1/data',
+            'bind -b /n/dist/amd64/bin /bin; bind /n/dist/amd64 /amd64; '
+            'bind /n/dist/sys/include /sys/include; bind /n/dist/sys/src /sys/src; '
+            'cd /tmp/lbatest/lbafs; objtype=amd64 mk',
+            'cd /tmp/lbatest/lbafs; rc smoke.rc /tmp/lbatest/lbafs/6.out',
+        ]
+        for command in commands:
+            print('native:', command, flush=True)
+            output, _ = vm.aja(command, 120)
+            print(output, end='', flush=True)
+        if 'LBAFS-SMOKE-PASS' not in output:
+            raise vm9.VirheVM('guest did not report smoke test success')
+    finally:
+        vm.sammuta()
+
+
+if __name__ == '__main__':
+    main()
