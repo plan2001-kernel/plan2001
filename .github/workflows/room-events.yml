@@ -50,8 +50,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
-      PLAN2001_CACHE: ${{ runner.temp }}/plan2001-cache
-      PLAN9WASM32_CACHE: ${{ runner.temp }}/plan2001-cache
+      PLAN2001_CACHE: ${{ github.workspace }}/../plan2001-cache
+      PLAN9WASM32_CACHE: ${{ github.workspace }}/../plan2001-cache
       PLAN2001_SMOKE_IMAGE_URL: ${{ vars.PLAN2001_SMOKE_IMAGE_URL }}
       PLAN2001_SMOKE_IMAGE_SHA256: ${{ vars.PLAN2001_SMOKE_IMAGE_SHA256 }}
     steps:
