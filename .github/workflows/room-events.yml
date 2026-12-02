@@ -49,7 +49,7 @@ jobs:
       PLAN2001_TEST_ARCHIVE_SHA256: ${{ vars.PLAN2001_TEST_ARCHIVE_SHA256 }}
       PLAN2001_TEST_IMAGE_SHA256: ${{ vars.PLAN2001_TEST_IMAGE_SHA256 }}
       PLAN2001_TEST_IMAGE_CACHE: ${{ github.workspace }}/../native-image-cache
-      PLAN2001_TEST_IMAGE_OUT: ${{ runner.temp }}/native-test.img
+      PLAN2001_TEST_IMAGE_OUT: ${{ github.workspace }}/../native-test.img
     steps:
       - uses: actions/checkout@v4
         with:
