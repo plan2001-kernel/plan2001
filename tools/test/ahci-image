@@ -1,0 +1,81 @@
+#!/usr/bin/env python3
+"""Rebuild the AHCI test kernel in a copy of the verified AMD64 CI image."""
+import argparse
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/native-amd64'))
+import vm9
+
+
+BUILD_RC = b'''rfork ne
+fn die {
+	echo 'AHCI kernel build:' $* >[1=2]
+	exit 'AHCI kernel build failed'
+}
+fn blob {
+	size=`{wc -c <sdiahci.c}
+	{echo -n 'blob '^$size; cat /tmp/ahci/nul sdiahci.c} | sha1sum
+}
+cd /sys/src/9/pc64/shared || die 'AHCI source missing'
+before=`{blob}
+if(! ~ $before $1 $2)
+	die 'unexpected AHCI source blob' $before
+if(~ $before $1)
+	patch -p5 </tmp/ahci/status.diff || die 'patch failed'
+if(! ~ `{blob} $2)
+	die 'patched AHCI source blob mismatch'
+cd ..
+mkdir -p pc64.bootfs && chmod 775 pc64.bootfs || die bootfs
+mk 'CONF=pc64' || die 'native mk'
+tar c 9pc64 >/dev/sdE2/data || die 'kernel export'
+'''
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', required=True, type=Path)
+    parser.add_argument('--out', required=True, type=Path)
+    args = parser.parse_args()
+    out = args.out.resolve()
+    if ROOT in (out, *out.parents):
+        parser.error('--out must be outside the repository')
+    out.mkdir(parents=True, exist_ok=False)
+
+    boot = out / 'boot.img'
+    subprocess.check_call(['cp', '--reflink=auto', '--sparse=always', args.image, boot])
+    boottest = runpy.run_path(str(ROOT / 'tools/native-amd64/boottest'))
+    boottest['esp_ini'](boot, out)
+    upstream = runpy.run_path(str(ROOT / 'tools/upstream'))
+    patch = ROOT / 'patches/9front/sdiahci-bio-status.diff'
+    change, = upstream['lue_patch'](patch)
+    transfer = vm9.tar_levylle(str(out / 'in.img'), [
+        ('status.diff', str(patch)), ('k.rc', BUILD_RC), ('nul', b'\0'),
+    ])
+    export = vm9.tyhja_levy(str(out / 'kernel.img'))
+    vm = vm9.Kone([(str(boot), 'raw', False, 'hd'), (transfer, 'raw', False, 'hd'),
+                   (export, 'raw', False, 'hd')], vm9.Ovmf.etsi(), str(out / 'build.log'),
+                  cpu='4')
+    try:
+        vm.kaynnista()
+        vm9.kaynnista_9front(vm, 300)
+        vm.aja('mkdir -p /tmp/ahci && cd /tmp/ahci && tar xf /dev/sdE1/data')
+        vm.aja(f'rc /tmp/ahci/k.rc {change.ennen} {change.jalkeen}', 600)
+    finally:
+        vm.sammuta()
+    if vm9.tar_levylta(export, out) != ['9pc64']:
+        raise vm9.VirheVM('native kernel export did not contain 9pc64')
+    kernel = out / '9pc64'
+    subprocess.check_call(['mcopy', '-o', '-i', f"{boot}@@{boottest['ESP_OFFSET']}",
+                           kernel, '::/9pc64'])
+    print(f'Patched AHCI source blob {change.jalkeen}', file=sys.stderr)
+    print(f'Native 9pc64 SHA256 {vm9.sha256(kernel)}', file=sys.stderr)
+    print(boot)
+
+
+if __name__ == '__main__':
+    main()

@@ -1,0 +1,20 @@
+diff --git a/sys/src/9/pc/sdiahci.c b/sys/src/9/pc/sdiahci.c
+index 0414f1b750db99a0734405e27f9e3c69f28b31ed..022440609489bc7f1cd7d7e7baeab76bd89710cb 100644
+--- a/sys/src/9/pc/sdiahci.c
++++ b/sys/src/9/pc/sdiahci.c
+@@ -1827,11 +1827,13 @@ ahcibio(SDunit *u, int lun, int write, void *a, long count, uvlong lba)
+ 		status = io(d, Pdma, 5000, 0);
+ 		qunlock(&d->portm);
+ 		switch(status){
+-		case SDeio:
+-			return -1;
++		case SDok:
++			break;
+ 		case SDretry:
+ 			try++;
+ 			continue;
++		default:
++			return -1;
+ 		}
+ 		try = 0;
+ 		count -= n;
