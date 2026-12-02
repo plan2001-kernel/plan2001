@@ -1,0 +1,8 @@
+#!/bin/rc
+# Palvelimen CPU- ja muistinäyte ennen ja jälkeen yhden ajoitetun vaiheen.
+# usage: phase.rc prosessinimi komento [argumentit...]
+proc=$1
+shift
+./micro proc $proc || exit probe
+$* || exit phase
+./micro proc $proc

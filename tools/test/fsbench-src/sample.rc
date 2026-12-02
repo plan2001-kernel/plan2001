@@ -8,5 +8,5 @@ case hjfs
 case cwfs
 	./bench console /srv/benchfs.cmd 'time stats' 'time = '
 case lbafs
-	./bench space /dev/sdE2/data
+	./bench space $2/data
 }

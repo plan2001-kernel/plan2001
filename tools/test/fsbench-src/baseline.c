@@ -1,9 +1,11 @@
 #include <u.h>
 #include <libc.h>
+#include "lat.h"
 
 /* The filename, byte pattern and permutation are from the native #88 baseline. */
 enum { Maxsize=16384, Large=16*1024*1024, Piece=4096, Pieces=24 };
 static uchar body[Maxsize+1], buf[Maxsize+1];
+static Lat lat;
 
 static void
 must(int ok, char *op, char *path)
@@ -21,15 +23,43 @@ pattern(int k, int start, int size, int version)
 		body[j]=(k*19+(k>>8)+(start+j)*7+version*43)&255;
 }
 
+/* Per-operaation p50/p99/max tulee syklilaskurista, vaiheen kesto nsec():stä. */
 static void
 emit(char *op, int n, uvlong bytes, vlong t, long *cpu)
 {
 	long end[4];
+	uvlong p[3];
 
 	t=nsec()-t;
 	times(end);
-	print("BENCH,%s,%d,%llud,%lld,%ld,%ld\n",
-		op,n,bytes,t,end[0]-cpu[0],end[1]-cpu[1]);
+	latreport(&lat,p);
+	print("BENCH,%s,%d,%llud,%lld,%ld,%ld,%llud,%llud,%llud\n",
+		op,n,bytes,t,end[0]-cpu[0],end[1]-cpu[1],p[0],p[1],p[2]);
+}
+
+/* Yksi 9P-vaihto (Tstat avoimelle fidille) tai polkuhaku
+ * (Twalk+Tstat+Tclunk) ilman tiedostodatan siirtoa. */
+static void
+rtt(char *op, int n)
+{
+	int i, fd;
+	Dir *d;
+	vlong start;
+	long cpu[4];
+
+	fd=open("00000000",OREAD);
+	must(fd>=0,"open","00000000");
+	times(cpu);
+	start=nsec();
+	for(i=0; i<n; i++){
+		latbegin(&lat);
+		d=!strcmp(op,"fstat-rtt") ? dirfstat(fd) : dirstat("00000000");
+		must(d!=nil,op,"00000000");
+		free(d);
+		latend(&lat);
+	}
+	emit(op,n,0,start,cpu);
+	close(fd);
 }
 
 static void
@@ -64,14 +94,17 @@ small(char *op, int n, int size)
 	}else for(i=0; i<n; i++){
 		k=!strcmp(op,"random-read") ? order[i] : i;
 		snprint(path,sizeof path,"%08d",k);
+		latbegin(&lat);
 		if(!strcmp(op,"stat")){
 			d=dirstat(path);
 			must(d!=nil && d->length==size,"stat",path);
 			free(d);
+			latend(&lat);
 			continue;
 		}
 		if(!strcmp(op,"remove")){
 			must(remove(path)==0,"remove",path);
+			latend(&lat);
 			continue;
 		}
 		if(!strcmp(op,"create")){
@@ -104,6 +137,7 @@ small(char *op, int n, int size)
 		}else
 			sysfatal("unknown phase %s",op);
 		must(close(fd)==0,"close",path);
+		latend(&lat);
 	}
 	emit(op,n,bytes,start,cpu);
 	free(order);
@@ -143,18 +177,22 @@ large(char *op, int dense)
 	if(!strcmp(op,"dense-fill")){
 		for(j=0; j<Large/Piece; j++){
 			pattern(j,0,Piece,0);
+			latbegin(&lat);
 			must(write(fd,body,Piece)==Piece,"write",path);
+			latend(&lat);
 			bytes+=Piece;
 		}
 	}else if(writing || random){
 		for(i=0; i<Pieces; i++){
 			k=offset[writing ? i : Pieces-1-i];
 			pattern(k/Piece,0,Piece,dense);
+			latbegin(&lat);
 			if(writing)
 				must(pwrite(fd,body,Piece,k)==Piece,"pwrite",path);
 			else
 				must(pread(fd,buf,Piece,k)==Piece &&
 					memcmp(buf,body,Piece)==0,"pread",path);
+			latend(&lat);
 			bytes+=Piece;
 		}
 	}else{
@@ -163,8 +201,10 @@ large(char *op, int dense)
 				pattern(j,0,Piece,dense && used[j]);
 			else
 				memset(body,0,Piece);
+			latbegin(&lat);
 			must(readn(fd,buf,Piece)==Piece &&
 				memcmp(buf,body,Piece)==0,"verify extent or hole",path);
+			latend(&lat);
 			bytes+=Piece;
 		}
 	}
@@ -243,12 +283,16 @@ main(int argc, char **argv)
 		sysfatal("usage: bench phase directory count size");
 	n=atoi(argv[3]);
 	size=atoi(argv[4]);
-	if(n<1 || n>10000 || size<1 || size>Maxsize)
-		sysfatal("invalid count or size");
+	latinit(&lat,Large/Piece > 10000 ? Large/Piece : 10000);
+	/* Suurten tiedostojen kuorma on kiinteä 16 MiB; size koskee vain pieniä. */
 	if(!strncmp(argv[1],"sparse-",7))
 		large(argv[1],0);
 	else if(!strncmp(argv[1],"dense-",6))
 		large(argv[1],1);
+	else if(n<1 || n>10000 || size<1 || size>Maxsize)
+		sysfatal("invalid count or size");
+	else if(!strcmp(argv[1],"fstat-rtt") || !strcmp(argv[1],"walk-rtt"))
+		rtt(argv[1],n);
 	else
 		small(argv[1],n,size);
 	exits(nil);

@@ -1,0 +1,7 @@
+#!/bin/rc
+# Raaka-I/O vain host-ajurin luomalle kertakäyttölevylle.
+# usage: guard.rc levyhakemisto (esim. /dev/sdG0)
+bind -b '#S' /dev || exit devsd
+./bench guard $1/data || exit wrong-device
+dd -if $1/data -of disk-label -bs 512 -count 1 >[2]/dev/null || exit read-label
+cmp disk-label expected-label || exit 'not the disposable benchmark disk'

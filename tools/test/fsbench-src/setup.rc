@@ -1,11 +1,13 @@
 #!/bin/rc
 # The host puts a fresh nonce in sector zero of the only guest data drive.
 fn fail { echo fsbench: $* >[1=2]; exit fail }
-if(! ~ $#* 3) fail 'usage: setup.rc filesystem ream|reopen direct|trace'
+if(! ~ $#* 3 4) fail 'usage: setup.rc filesystem ream|reopen direct|trace [disk]'
 fs=$1
 mode=$2
 wire=$3
+# Datalevy: AHCI /dev/sdE2 tai virtio-blk /dev/sdG0 (host-ajuri valitsee).
 disk=/dev/sdE2
+if(~ $#* 4) disk=$4
 data=$disk/data
 if(! ~ $mode ream reopen || ! ~ $wire direct trace) fail bad-mode
 bind -b '#S' /dev || fail devsd
@@ -24,7 +26,7 @@ case cwfs
 			echo service cwfs
 			echo config $disk/benchcache
 			echo noauth
-			echo filsys main 'c(/dev/sdE2/benchcache)(/dev/sdE2/benchworm)'
+			echo filsys main 'c('$disk'/benchcache)('$disk'/benchworm)'
 			echo filsys dump o
 			echo ream main
 			echo end
@@ -67,6 +69,19 @@ case lbafs
 		./lbafs/6.out -D -i -f -s benchfs $data >server.log >[2=1] || fail lbafs-ream
 	if(~ $mode reopen)
 		./lbafs/6.out -D -i -s benchfs $data >server.log >[2=1] || fail lbafs
+case ramfs
+	# Vertailukohta ilman tallennuskerrosta; levyä ei käytetä.
+	if(~ $mode reopen) fail 'ramfs has no persistent volume'
+	ramfs -S benchfs >server.log >[2=1] || fail ramfs
+case fastmem
+	# FAST-moottori RAM-taustalla: minimaalinen 9P-palvelin ilman levyä.
+	if(~ $mode reopen) fail 'fastmem has no persistent volume'
+	./fastsrv -i -m -n 20016 -s benchfs >server.log >[2=1] || fail fastmem
+case fast
+	if(~ $mode ream)
+		./fastsrv -i -f -n 20016 -s benchfs $data >server.log >[2=1] || fail fast-ream
+	if(~ $mode reopen)
+		./fastsrv -i -s benchfs $data >server.log >[2=1] || fail fast
 case *
 	fail unknown-filesystem
 }

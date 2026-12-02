@@ -1,0 +1,16 @@
+#!/bin/rc
+# Kirjoittaa palvelimen välimuistissa odottavat muutokset datalevylle ja palaa,
+# kun palvelin ilmoittaa valmistuneensa.  Synkroniset ja RAM-palvelimet: ei mitään.
+# usage: sync.rc tiedostojärjestelmä
+switch($1){
+case cwfs
+	./bench console /srv/benchfs.cmd 'time sync' 'time = ' >/dev/null || exit sync
+case gefs
+	echo sync >adm/ctl || exit sync
+case hjfs
+	n=`{grep -c '^hjfs: sync$' server.log}
+	echo sync >>/srv/benchfs.cmd || exit sync
+	while(~ `{grep -c '^hjfs: sync$' server.log} $n)
+		sleep 0.01
+}
+exit ''

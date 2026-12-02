@@ -19,21 +19,37 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools/native-amd64'))
 import vm9
 
-FILESYSTEMS = ('cwfs', 'gefs', 'lbafs', 'hjfs')
+FILESYSTEMS = ('cwfs', 'gefs', 'lbafs', 'hjfs', 'ramfs', 'fastmem', 'fast')
+# Palvelinprosessin nimi /proc/n/status-tiedostossa CPU- ja muistinäytteitä varten.
+SERVER_PROC = {'cwfs': 'cwfs64x', 'gefs': 'gefs', 'lbafs': '6.out', 'hjfs': 'hjfs',
+               'ramfs': 'ramfs', 'fastmem': 'fastsrv', 'fast': 'fastsrv'}
+# Levyttömiä palvelimia ei voi avata uudelleen.
+VOLATILE = ('ramfs', 'fastmem')
 BLOCK_STATS = ('rd_operations', 'wr_operations', 'rd_bytes', 'wr_bytes',
                'flush_operations', 'flush_total_time_ns')
-SMALL_PHASES = ('create', 'list', 'stat', 'random-read', 'sequential-read',
-                'overwrite', 'append', 'verify-updated', 'remove')
+# sync-*: ajoitettu palvelimen sync edellisten kirjoittavien vaiheiden jälkeen, jotta
+# välimuistilla kuittaavat ja synkronisesti kirjoittavat palvelimet voidaan verrata
+# samalla laitteelle kirjoitetun tilan semantiikalla (ilman laitteen flushia).
+SMALL_PHASES = ('create', 'sync-create', 'list', 'stat', 'fstat-rtt', 'walk-rtt', 'random-read',
+                'sequential-read', 'overwrite', 'append', 'sync-update', 'verify-updated',
+                'remove', 'sync-remove')
+RTT_COUNT = 1000
 RESULT_FIELDS = ('filesystem', 'case', 'repeat', 'count', 'size', 'cache_state', 'pass',
                  'operation', 'status', 'operations', 'payload_bytes', 'elapsed_ns',
                  'ops_per_s', 'payload_bytes_per_s', 'client_user_ms', 'client_system_ms',
+                 'p50_ns', 'p99_ns', 'max_ns', 'server_cpu_ms', 'server_mem_kib',
                  *BLOCK_STATS, 'detail')
 
 
 class Benchmark:
-    def __init__(self, out, image):
+    def __init__(self, out, image, allow_tcg=False, disk_cache='none', data_bus='virtio'):
         self.out = out
         self.image = image
+        self.allow_tcg = allow_tcg
+        self.disk_cache = disk_cache
+        # 9frontin nimet: testikoneen AHCI on sdE (sdF on q35:n tyhjä ICH9), virtio-blk sdG.
+        self.data_bus = data_bus
+        self.disk = '/dev/sdG0' if data_bus == 'virtio' else '/dev/sdE2'
         self.rows = []
         self.results = (out / 'measurements.csv').open('x')
         self.csv = csv.DictWriter(self.results, fieldnames=RESULT_FIELDS, restval='unavailable')
@@ -45,6 +61,11 @@ class Benchmark:
         self.internal_file = (out / 'internal.csv').open('x')
         self.internal = csv.writer(self.internal_file)
         self.internal.writerow(('filesystem', 'fixture', 'stage', 'metric', 'value'))
+        self.layerfile = (out / 'layers.csv').open('x')
+        self.layer = csv.writer(self.layerfile)
+        self.layer.writerow(('fixture', 'repeat', 'layer', 'backend', 'count', 'operation',
+                             'operations', 'elapsed_ns', 'p50_ns', 'p99_ns', 'max_ns',
+                             'reads', 'writes', 'read_bytes', 'write_bytes'))
 
     def record(self, **row):
         self.rows.append(row)
@@ -66,7 +87,7 @@ class Benchmark:
 
     def sample(self, stage):
         fs = self.case['filesystem']
-        output = self.command(f'cd /tmp/fsbench && rc sample.rc {fs}')
+        output = self.command(f'cd /tmp/fsbench && rc sample.rc {fs} {self.disk}')
         if fs in ('lbafs', 'gefs'):
             prefix = 'allocated-blocks=' if fs == 'lbafs' else 'usage'
             report = [line for line in output.splitlines() if line.startswith(prefix)]
@@ -89,14 +110,23 @@ class Benchmark:
                 if key in before and key in after}
 
     def phase(self, operation, cmd, state, *, union=False):
+        # Palvelimen CPU- ja muistinäyte samassa komennossa, ajoitetun osan ulkopuolella.
         before = self.device_stats()
-        output = self.command(cmd, 2400)
+        head, tail = cmd.split(' && ', 1)
+        output = self.command(f'{head} && rc phase.rc {SERVER_PROC[self.case["filesystem"]]} {tail}', 2400)
         device = self.deltas(before)
+        procs = [line.split(',') for line in output.splitlines() if line.startswith('PROC,')]
+        server = {}
+        if len(procs) == 2:
+            server = dict(server_cpu_ms=int(procs[1][2]) + int(procs[1][3]) - int(procs[0][2]) - int(procs[0][3]),
+                          server_mem_kib=procs[1][4])
         rows = [line.split(',')[1:] for line in output.splitlines() if line.startswith('BENCH,')]
         expected = ['union-list', 'union-stat', 'union-read'] if union else [operation]
         if [row[0] for row in rows] != expected:
             raise vm9.VirheVM(f'bad benchmark phase output: {output[-3000:]}')
-        for op, count, size, elapsed, user, system in rows:
+        for row in rows:
+            op, count, size, elapsed, user, system = row[:6]
+            latency = dict(zip(('p50_ns', 'p99_ns', 'max_ns'), row[6:9]))
             ns = int(elapsed)
             if ns <= 0:
                 raise vm9.VirheVM(f'nonpositive elapsed time for {op}')
@@ -104,7 +134,7 @@ class Benchmark:
                         operations=count, payload_bytes=size, elapsed_ns=ns,
                         ops_per_s=f'{int(count)*1e9/ns:.3f}',
                         payload_bytes_per_s=f'{int(size)*1e9/ns:.3f}',
-                        client_user_ms=user, client_system_ms=system,
+                        client_user_ms=user, client_system_ms=system, **latency, **server,
                         **({} if union else device))
         if union:
             self.record(**self.case, operation='union-setup-and-probe', cache_state=state,
@@ -116,24 +146,32 @@ class Benchmark:
         boot.unlink(missing_ok=True)
         subprocess.check_call(['cp', '--reflink=auto', '--sparse=always', self.image, boot])
         runpy.run_path(str(ROOT / 'tools/native-amd64/boottest'))['esp_ini'](str(boot), str(work))
+        drive = f',cache={self.disk_cache}' + (',aio=native' if self.disk_cache == 'none' else '')
         self.vm = vm9.Kone([(str(boot), 'raw', False, 'hd'), (transfer, 'raw', False, 'hd'),
-                            (str(data), 'raw', False, 'hd')], vm9.Ovmf.etsi(),
+                            (str(data), 'raw', False, 'vblk' if self.data_bus == 'virtio' else 'hd', drive)],
+                           vm9.Ovmf.etsi(),
                            str(self.out / f'{self.label}.guest.log'), qmp=True)
         self.vm.kaynnista()
         vm9.kaynnista_9front(self.vm, 300)
         kvm = self.vm.qmp('query-kvm')
         self.counter('reopen' if reopen else 'ream', 'qemu_acceleration',
                      'kvm' if kvm['enabled'] else 'tcg')
+        # Suorituskykyajo ei saa vaihtaa hiljaa emulointiin.
+        if not kvm['enabled'] and not self.allow_tcg:
+            raise vm9.VirheVM('KVM unavailable; refusing a TCG performance run (use --allow-tcg for functional checks)')
         self.command('mkdir /tmp/fsbench && ramfs -m /tmp/fsbench && '
                      'cd /tmp/fsbench && tar xf /dev/sdE1/data')
         self.command('cd /tmp/fsbench/lbafs && objtype=amd64 mk')
         self.command('cd /tmp/fsbench && rc build.rc')
         fs, wire = self.case['filesystem'], self.case['pass']
+        if fs == 'layers':
+            self.workload_start = self.device_stats()
+            return
         mode = 'reopen' if reopen else 'ream'
         self.session_state = 'guest-restarted' if reopen else 'fresh-volume'
         before = self.device_stats()
         t = time.monotonic_ns()
-        self.command(f'cd /tmp/fsbench && rc setup.rc {fs} {mode} {wire}', 180)
+        self.command(f'cd /tmp/fsbench && rc setup.rc {fs} {mode} {wire} {self.disk}', 180)
         duration = time.monotonic_ns() - t
         self.record(**self.case, operation=f'setup-{mode}', status='ok',
                     cache_state=self.session_state,
@@ -166,9 +204,9 @@ class Benchmark:
                     cache_state=self.session_state,
                     detail='includes priming, background I/O between phases, and server finish',
                     **self.deltas(self.workload_start))
-        if fs == 'lbafs':
+        if fs in ('lbafs', 'fast', 'fastmem'):
             for line in output.splitlines():
-                if line.startswith('LBAFS-IO '):
+                if line.startswith(('LBAFS-IO ', 'FAST-IO ', 'FAST-OPEN ')):
                     self.counter('server-finish', 'server_block_counters', line)
         if wire == 'trace' and fs == 'hjfs':
             reports = [line for line in output.splitlines() if line.startswith('hjfs: (blocks)')]
@@ -187,15 +225,53 @@ class Benchmark:
                 raise vm9.VirheVM('missing 9P counts')
             self.wirefile.flush()
 
-    def run(self, fs, case, rep, count, size, wire, validate):
-        self.case = dict(filesystem=fs, case=case, repeat=rep, count=count, size=size, **{'pass': wire})
-        self.label = f'{fs}-{case}-{count}-{size}-{rep}-{wire}'
+    def layers(self, counts, size):
+        """Kerrokset ilman tiedostopalvelinta: ajanotto, järjestelmäkutsu, putki,
+        raaka devsd ja FAST-moottori suorina C-kutsuina (null, RAM, levy)."""
+        run, rep = 'cd /tmp/fsbench', self.case['repeat']
+        self.command(f'{run} && rc guard.rc {self.disk}')
+        for layer, cmd in (('kernel', './micro'), ('device', f'./micro device {self.disk}/data')):
+            out = self.command(f'{run} && {cmd}', 1200)
+            rows = [line.split(',') for line in out.splitlines() if line.startswith('MICRO,')]
+            if not rows:
+                raise vm9.VirheVM(f'no micro measurements: {out[-2000:]}')
+            for _, op, n, elapsed, p50, p99, top in rows:
+                self.layer.writerow((self.label, rep, layer, '-', '-', op, n, elapsed, p50, p99, top,
+                                     '', '', '', ''))
+        plan = [(n, backend, 4096) for n in counts for backend in ('null', 'mem', 'disk')]
+        plan += [(n, 'disk', 512) for n in counts]
+        plan += [(n, 'null', 4096) for n in (100000, 1000000) if n > max(counts)]
+        for count, backend, unit in plan:
+            target = f'{self.disk}/data' if backend == 'disk' else '-'
+            out = self.command(f'{run} && ./fastbench {backend} {target} {count} {size} {unit}', 2400)
+            backend = f'{backend}-{unit}' if backend == 'disk' else backend
+            io = {line.split(',')[1]: line.split(',')[2:] for line in out.splitlines()
+                  if line.startswith('FASTIO,')}
+            rows = [line.split(',') for line in out.splitlines() if line.startswith('BENCH,')]
+            if len(rows) != 8:
+                raise vm9.VirheVM(f'fastbench {backend} {count}: {out[-2000:]}')
+            for f in rows:
+                self.layer.writerow((self.label, rep, 'engine', backend, count, f[1], f[2], f[4],
+                                     f[7], f[8], f[9], *io.get(f[1], ['', '', '', ''])))
+            for line in out.splitlines():
+                f = line.split(',')
+                if f[0] == 'FASTOPEN':
+                    self.layer.writerow((self.label, rep, 'engine', backend, count, f'volume-{f[1]}',
+                                         1, f[2], '', '', '', *((f[3], '', f[4], '') if f[1] == 'mount'
+                                                                else ('', f[3], '', f[4]))))
+                elif f[0] == 'FASTRAM':
+                    self.counter(f'engine-{backend}-{count}', 'ram', line)
+        self.layerfile.flush()
+
+    def run(self, fs, case, rep, counts, size, wire, validate):
+        self.case = dict(filesystem=fs, case=case, repeat=rep, count=counts[0], size=size, **{'pass': wire})
+        self.label = f'{fs}-{case}-{"_".join(map(str, counts))}-{size}-{rep}-{wire}'
         self.vm = None
         root = 'mnt/test/work' if fs == 'cwfs' else 'mnt/work'
         run = 'cd /tmp/fsbench'
 
-        def phase(op, state):
-            self.phase(op, f'{run} && ./bench {op} {root} {count} {size}', state)
+        def phase(op, state, directory=root, n=None):
+            self.phase(op, f'{run} && ./bench {op} {directory} {n or self.case["count"]} {size}', state)
 
         def extent(kind):
             if kind == 'dense':
@@ -220,7 +296,12 @@ class Benchmark:
                 *((path.name, str(path)) for path in sorted(inputs.iterdir())),
             ])
             try:
+                if case == 'restart' and fs in VOLATILE:
+                    raise vm9.VirheVM(f'{fs} has no persistent volume to reopen')
                 self.start(work, transfer, data, reopen=False)
+                if case == 'layers':
+                    self.layers(counts, size)
+                    return
                 if wire == 'trace':
                     self.sample('before-create')
                 if case == 'union':
@@ -228,7 +309,6 @@ class Benchmark:
                         self.case['count'] = members
                         self.phase('union', f'{run} && ./unionbench {root} {members}',
                                    'post-population', union=True)
-                    self.case['count'] = count
                 elif case in ('sparse', 'dense'):
                     extent(case)
                 elif case == 'restart':
@@ -244,15 +324,23 @@ class Benchmark:
                         self.phase('union', f'{run} && ./unionbench {root} 2',
                                    'post-population', union=True)
                 else:
-                    for op in SMALL_PHASES:
-                        if op == 'random-read':
-                            # Identical untimed priming pass before the warm read pair.
-                            self.command(f'{run} && ./bench sequential-read {root} {count} {size}')
-                        state = ('fresh-volume' if op == 'create' else
-                                 'warm' if op in ('random-read', 'sequential-read') else 'post-population')
-                        phase(op, state)
-                        if wire == 'trace' and op == 'create':
-                            self.sample('after-create')
+                    # Jokainen määrä omassa hakemistossaan samalla tuoreella taltiolla.
+                    for count in counts:
+                        self.case['count'] = count
+                        directory = f'{root}/c{count}'
+                        self.command(f'{run} && mkdir {directory}')
+                        for op in SMALL_PHASES:
+                            if op == 'random-read':
+                                # Identical untimed priming pass before the warm read pair.
+                                self.command(f'{run} && ./bench sequential-read {directory} {count} {size}', 2400)
+                            state = ('fresh-volume' if op == 'create' else
+                                     'warm' if op in ('random-read', 'sequential-read') else 'post-population')
+                            if op.startswith('sync-'):
+                                self.phase(op, f'{run} && ./micro time {op} rc sync.rc {fs}', state)
+                            else:
+                                phase(op, state, directory, RTT_COUNT if op.endswith('-rtt') else count)
+                            if wire == 'trace' and op == 'create':
+                                self.sample('after-create')
                 self.finish()
             except Exception:
                 if self.vm is not None:
@@ -272,8 +360,9 @@ class Benchmark:
                 continue
             group = groups.setdefault(tuple(row[key] for key in keys), {})
             for field in ('elapsed_ns', 'ops_per_s', 'payload_bytes_per_s', 'client_user_ms',
-                          'client_system_ms', *BLOCK_STATS):
-                if field in row:
+                          'client_system_ms', 'p50_ns', 'p99_ns', 'max_ns', 'server_cpu_ms',
+                          'server_mem_kib', *BLOCK_STATS):
+                if row.get(field) not in (None, '', 'unavailable'):
                     group.setdefault(field, []).append(float(row[field]))
         with (self.out / 'summary.csv').open('x') as out:
             writer = csv.writer(out)
@@ -290,54 +379,86 @@ def main():
     parser.add_argument('--out', required=True, type=Path, help='fresh path outside the source tree')
     parser.add_argument('--validate', action='store_true', help='one short fixture pass per filesystem')
     parser.add_argument('--filesystem', choices=FILESYSTEMS, action='append')
+    parser.add_argument('--cases', default='small,layers',
+                        help='comma list: small, layers, union, restart, dense, sparse, trace')
+    parser.add_argument('--counts', default='100,1000,10000', help='small-file counts, one volume per run')
+    parser.add_argument('--size', type=int, default=128, help='small-file size in bytes')
+    parser.add_argument('--repeats', type=int, default=3)
+    parser.add_argument('--disk-cache', choices=('none', 'writeback'), default='none',
+                        help='QEMU host cache mode of the data disk')
+    parser.add_argument('--data-bus', choices=('virtio', 'ahci'), default='virtio',
+                        help='guest bus of the data disk; QEMU AHCI adds a fixed ~0.2 ms per request')
+    parser.add_argument('--allow-tcg', action='store_true', help='permit emulation; functional checks only')
     args = parser.parse_args()
     args.out = args.out.resolve()
     args.image = args.image.resolve(strict=True)
     if args.out == ROOT or ROOT in args.out.parents or not args.image.is_file():
         parser.error('require a regular boot image and an output path outside the source tree')
+    counts = [int(n) for n in args.counts.split(',')]
+    cases = args.cases.split(',')
     args.out.mkdir(parents=True, exist_ok=False)
     (args.out / 'environment.json').write_text(json.dumps({
         'commit': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
+        'worktree_dirty': bool(subprocess.check_output(['git', 'status', '--porcelain'], cwd=ROOT, text=True)),
         'locked_upstream': vm9.lukko(),
         'image': str(args.image), 'image_sha256': os.environ.get('PLAN2001_TEST_IMAGE_SHA256'),
         'host': platform.platform(), 'runner': os.environ.get('RUNNER_NAME'),
+        'host_cpus': os.cpu_count(),
         'qemu': subprocess.check_output([os.environ.get('QEMU', 'qemu-system-x86_64'),
                                         '--version'], text=True).splitlines()[0],
-        'fixture': 'q35, 2 CPUs, 2048 MiB RAM, AHCI, isolated, fresh raw 1 GiB per case/repetition',
-        'acceleration': 'KVM with TCG fallback, see per-guest logs',
-        'cache': 'no mount -C; GEFS/HJFS 128 MiB cache; server defaults otherwise',
-        'storage': 'QMP sees guest requests on data disk d2 with default QEMU host cache mode',
-        'timing': 'native client phase latency. Client CPU uses guest millisecond counters. Writes measure acknowledgement.',
+        'fixture': 'q35, 2 CPUs, 2048 MiB RAM, AHCI, isolated, fresh raw 1 GiB per VM; '
+                   'small-file counts run in separate directories of one fresh volume',
+        'acceleration': 'KVM required; TCG only with --allow-tcg' + (' (allowed)' if args.allow_tcg else ''),
+        'data_disk': f'{args.data_bus} raw image file on the host ext4 NVMe, QEMU cache={args.disk_cache}' +
+                     (', aio=native: guest requests reach the host device, whose own volatile write cache stays enabled'
+                      if args.disk_cache == 'none' else ': host page cache absorbs guest requests'),
+        'cache': 'no mount -C; GEFS/HJFS 128 MiB cache; CWFS 256 MiB cache partition; server defaults otherwise',
+        'acknowledgement': {
+            'cwfs': 'write-back cache; reply before device write',
+            'gefs': 'write-back; reply before sync',
+            'hjfs': 'write-back cache; reply before sync',
+            'lbafs': 'every metadata and data block written with pwrite before reply; no flush',
+            'fast': 'data sectors written before Rwrite; record sector written before the last Rclunk; no flush',
+            'fastmem': 'RAM only (FAST engine, memory backend)',
+            'ramfs': 'RAM only',
+        },
+        'timing': 'phase elapsed from nsec(); per-operation p50/p99/max from the cycle counter. '
+                  'Writes measure acknowledgement.',
+        'server_cpu_and_memory': '/proc/n/status of the server process before and after each phase',
         'durability': 'unavailable; server sync and clean reopen are not power-loss tests',
-        'server_cpu_and_cache_counters': 'unavailable on a comparable basis',
         '9P': 'separate relay pass includes setup and teardown; message type is numeric 9P2000',
-        'allocation': 'separate internal samples; GEFS rounds usage; different allocator semantics',
         'gefs': '#87 live-mount deletion only; keep mount through sync, then discard disk',
     }, indent=2) + '\n')
-    bench = Benchmark(args.out, args.image)
-    cases = [('small', n, size) for size in (128, 512) for n in (100, 1000, 10000)]
-    cases += [('small', 1000, size) for size in (1024, 4096, 16384)]
-    cases += [(case, 1, 16*1024*1024) for case in ('dense', 'sparse')]
-    cases += [('union', 1, 128), ('restart', 100, 128)]
-    matrix = ([('small', 1, 100, 128, 'trace'), ('restart', 1, 100, 128, 'direct')]
-              if args.validate else
-              [(case, rep, n, size, 'direct') for rep in range(1, 6) for case, n, size in cases] +
-              [('small', 1, 100, 128, 'trace')])
+    bench = Benchmark(args.out, args.image, args.allow_tcg, args.disk_cache, args.data_bus)
+    if args.validate:
+        matrix = [(fs, 'small', 1, [100], 'trace') for fs in args.filesystem or FILESYSTEMS]
+        matrix += [(fs, 'restart', 1, [100], 'direct') for fs in args.filesystem or FILESYSTEMS
+                   if fs not in VOLATILE]
+    else:
+        matrix = []
+        for rep in range(1, args.repeats + 1):
+            if 'layers' in cases:
+                matrix.append(('layers', 'layers', rep, counts, 'direct'))
+            for fs in args.filesystem or FILESYSTEMS:
+                for case in cases:
+                    if case == 'small':
+                        matrix.append((fs, 'small', rep, counts, 'direct'))
+                    elif case in ('union', 'restart', 'dense', 'sparse'):
+                        if not (case == 'restart' and fs in VOLATILE):
+                            matrix.append((fs, case, rep, [100 if case == 'restart' else 1], 'direct'))
+        if 'trace' in cases:
+            matrix += [(fs, 'small', 1, [counts[0]], 'trace') for fs in args.filesystem or FILESYSTEMS]
     failed = []
     try:
-        for fs in args.filesystem or FILESYSTEMS:
-            for index, (case, rep, n, size, wire) in enumerate(matrix):
-                try:
-                    bench.run(fs, case, rep, n, size, wire, args.validate)
-                except (OSError, ValueError, vm9.VirheVM) as error:
-                    failed.append(fs)
-                    bench.record(**bench.case, status='failed', operation='case', detail=str(error))
-                    print(f'{fs}: remaining fixtures not run after failure: {error}', file=sys.stderr)
-                    for pending, repeat, count, length, mode in matrix[index+1:]:
-                        bench.record(filesystem=fs, case=pending, repeat=repeat, count=count,
-                                     size=length, **{'pass': mode}, operation='case',
-                                     status='not-run', detail='earlier fixture failed')
-                    break
+        # Yksi epäonnistunut tapaus ei estä riippumattomia tapauksia.
+        for fs, case, rep, n, wire in matrix:
+            size = 16*1024*1024 if case in ('dense', 'sparse') else args.size
+            try:
+                bench.run(fs, case, rep, n, size, wire, args.validate)
+            except (OSError, ValueError, vm9.VirheVM) as error:
+                failed.append((fs, case, rep))
+                bench.record(**bench.case, status='failed', operation='case', detail=str(error)[-2000:])
+                print(f'{fs} {case} {rep}: failed: {error}', file=sys.stderr)
     finally:
         if bench.rows:
             bench.summary()

@@ -1,5 +1,8 @@
 #!/bin/rc
-6c baseline.c union.c trace9p.c &&
+6c baseline.c union.c trace9p.c micro.c fast.c fastbench.c fastsrv.c &&
 	6l -o bench baseline.6 &&
 	6l -o unionbench union.6 &&
-	6l -o trace9p trace9p.6
+	6l -o trace9p trace9p.6 &&
+	6l -o micro micro.6 &&
+	6l -o fastbench fastbench.6 fast.6 &&
+	6l -o fastsrv fastsrv.6 fast.6

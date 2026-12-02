@@ -59,7 +59,7 @@ class Kone:
     """
     Yksi QEMU-kone: q35 (tai kone="pc", i440FX), OVMF, AHCI-levyt (9front:
     sdE0, sdE1, ...), sarjakonsoli stdin/stdoutiin, ei verkkoa.  levyt on
-    lista (polku, muoto, vain_luku, laji) -nelikkoja; laji on "hd" tai
+    lista (polku, muoto, vain_luku, laji[, drive-lisävalinnat]) -monikkoja; laji on "hd" tai
     "cd" (AHCI-portti = levyn indeksi), "vblk" tai "vblk10" (virtio-blk,
     legacy+moderni tai vain VirtIO 1.0) tai "vscsi:OHJAIN:TARGET:LUN" /
     "vscsi10:OHJAIN:TARGET:LUN" (scsi-hd nimettyyn virtio-scsi-ohjaimeen,
@@ -109,8 +109,10 @@ class Kone:
         ohjaimet = set()
         # transitional-laite (legacy-portit ja VirtIO 1.0) tai vain VirtIO 1.0
         virtio = {"": "disable-legacy=off,disable-modern=off", "10": "disable-legacy=on,disable-modern=off"}
-        for i, (polku, muoto, vainluku, laji) in enumerate(self.levyt):
-            ro = ",readonly=on" if vainluku else ""
+        for i, levy in enumerate(self.levyt):
+            polku, muoto, vainluku, laji = levy[:4]
+            # valinnainen viides kenttä: lisävalinnat -drive-optioon (esim. cache=none)
+            ro = (",readonly=on" if vainluku else "") + (levy[4] if len(levy) > 4 else "")
             # firmware käynnistää ensimmäisen levyn, ei esim. liitettyä ISO:a
             bi = ",bootindex=0" if i == 0 else ""
             if laji.startswith("vscsi"):
