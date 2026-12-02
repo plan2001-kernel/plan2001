@@ -72,6 +72,7 @@ jobs:
           tools/test/lbafs --out "$RUNNER_TEMP/lbafs-guest" --image "$(cat "$RUNNER_TEMP/native-test/image.path")" 2>&1 | tee "$RUNNER_TEMP/native-test/smoke.log"
           grep -Fx LBAFS-SMOKE-PASS "$RUNNER_TEMP/native-test/smoke.log"
           grep -Fx LBAFS-HIERARCHY-PASS "$RUNNER_TEMP/native-test/smoke.log"
+          grep -Fx LBAFS-LARGE-PASS "$RUNNER_TEMP/native-test/smoke.log"
       - name: Upload native test logs
         if: always()
         uses: actions/upload-artifact@v4

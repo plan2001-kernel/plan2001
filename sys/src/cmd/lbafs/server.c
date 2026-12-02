@@ -12,7 +12,7 @@ static Disk disk;
 static Srv fs;
 static char *owner;
 static int instrument;
-static uchar seen[Maxblocks];
+static uchar *seen;
 static uvlong lookups, enumerations, lookupreads, lookupwrites, enumreads, enumwrites;
 
 static void
@@ -22,7 +22,7 @@ save(File *f, uchar *b)
 	memmove(b,"LBAOBJ02",8);
 	put32(b+8,f->length); put32(b+12,f->mode); put32(b+16,f->mtime);
 	put32(b+20,o->removed);
-	memset(b+24,0,192);
+	memset(b+32,0,120);
 	/* Names live only in parent directory records. */
 	strecpy((char*)b+152,(char*)b+216,f->uid);
 	put32(b+216,f->parent ? ((Object*)f->parent->aux)->oid : o->oid);
@@ -34,7 +34,12 @@ destroy(File *f)
 {
 	Object *o=f->aux;
 	if(o == nil) return;
-	if(o->removed) dirfree(&disk,o->oid);
+	if(o->removed){
+		uchar b[Block];
+		blockio(&disk,o->oid,b,0);
+		if(!(f->mode&DMDIR)) datafree(&disk,b);
+		dirfree(&disk,o->oid);
+	}
 	free(o);
 }
 static void
@@ -70,7 +75,7 @@ fscreate(Req *r)
 	if((i=allocblock(&disk))==0){ respond(r,"image full"); return; }
 	o=emalloc9p(sizeof *o); o->oid=i; o->generation=g; o->removed=0;
 	f=createfile(r->fid->file,r->ifcall.name,r->fid->uid,r->ifcall.perm,o);
-	if(f==nil){ setallocated(&disk,i,0); bitmapwrite(&disk); free(o); respond(r,"file exists"); return; }
+	if(f==nil){ freeblock(&disk,i); free(o); respond(r,"file exists"); return; }
 	f->qid.path=((uvlong)g<<32)|i;
 	memset(b,0,Block); save(f,b);
 	if(dirinsert(&disk,((Object*)f->parent->aux)->oid,i,f->name)<0){
@@ -88,7 +93,9 @@ fsopen(Req *r)
 	File *f=r->fid->file;
 	if(r->ifcall.mode&ORCLOSE){ respond(r,"remove-on-close unsupported"); return; }
 	if((r->ifcall.mode&OTRUNC) && !(f->mode&DMDIR)){
-		memset(b,0,Block); f->length=0; f->mtime=time(0); f->qid.vers++; save(f,b);
+		blockio(&disk,((Object*)f->aux)->oid,b,0);
+		dataresize(&disk,b,f->length,0);
+		f->length=0; f->mtime=time(0); f->qid.vers++; save(f,b);
 	}
 	respond(r,nil);
 }
@@ -98,8 +105,16 @@ fsread(Req *r)
 	uchar b[Block];
 	File *f=r->fid->file;
 	Object *o=f->aux;
+	ulong n;
+	if(r->ifcall.offset<0){ respond(r,"negative offset"); return; }
 	blockio(&disk,o->oid,b,0);
-	readbuf(r,b+Head,f->length);
+	n=0;
+	if((uvlong)r->ifcall.offset<f->length){
+		n=f->length-r->ifcall.offset;
+		if(n>r->ifcall.count) n=r->ifcall.count;
+		dataread(&disk,b,r->ifcall.offset,(uchar*)r->ofcall.data,n);
+	}
+	r->ofcall.count=n;
 	respond(r,nil);
 }
 static void
@@ -110,9 +125,9 @@ fswrite(Req *r)
 	Object *o=f->aux;
 	vlong off=r->ifcall.offset;
 	ulong n=r->ifcall.count;
-	if(off<0 || off>Capacity || n>Capacity-off){ respond(r,"small file capacity exceeded"); return; }
+	if(off<0 || (uvlong)off+n>0xFFFFFFFFULL){ respond(r,"file size limit exceeded"); return; }
 	blockio(&disk,o->oid,b,0);
-	memmove(b+Head+off,r->ifcall.data,n);
+	if(datawrite(&disk,b,off,(uchar*)r->ifcall.data,n,f->length)<0){ respond(r,"image full"); return; }
 	if(n && off+n>f->length) f->length=off+n;
 	f->mtime=time(0); f->qid.vers++; save(f,b);
 	r->ofcall.count=n; respond(r,nil);
@@ -154,7 +169,7 @@ fswstat(Req *r)
 	   (d->mode&~(DMDIR|0777)) || ((d->mode^f->mode)&DMDIR))){
 		respond(r,"invalid mode or permission denied"); return;
 	}
-	if(d->length!=~0ULL && ((f->mode&DMDIR) || d->length>Capacity ||
+	if(d->length!=~0ULL && ((f->mode&DMDIR) || d->length>0xFFFFFFFFULL ||
 	   !hasperm(f,r->fid->uid,AWRITE))){
 		respond(r,"invalid length or permission denied"); return;
 	}
@@ -173,7 +188,7 @@ fswstat(Req *r)
 	}
 	if(d->mode!=~0UL) f->mode=d->mode;
 	if(d->length!=~0ULL){
-		if(d->length<f->length) memset(b+Head+d->length,0,Capacity-d->length);
+		if(dataresize(&disk,b,f->length,d->length)<0){ respond(r,"image full"); return; }
 		f->length=d->length;
 	}
 	f->mtime=time(0); f->qid.vers++; save(f,b);
@@ -201,17 +216,18 @@ loadchildren(File *parent, int depth)
 		for(i=0;i<Slots;i++){
 			child=get32(pagebuf+Head+i*Record);
 			if(child==0) continue;
-			if(child<3 || child>=disk.blocks || !allocated(&disk,child) || seen[child]++)
+			if(child<=disk.root || child>=disk.blocks || !allocated(&disk,child) || seen[child]++)
 				sysfatal("bad child OID");
 			blockio(&disk,child,b,0); mode=get32(b+12); g=get32(b+224);
 			if(memcmp(b,"LBAOBJ02",8) || get32(b+20) || (mode&~(DMDIR|0777)) ||
-			   get32(b+8)>Capacity || ((mode&DMDIR) && get32(b+8)) ||
+			   ((mode&DMDIR) && (get32(b+8) || get32(b+24) || get32(b+28))) ||
 			   (!(mode&DMDIR) && get32(b+220)) ||
 			   get32(b+216)!=((Object*)parent->aux)->oid || g<2 || g>=disk.generation ||
 			   memchr(b+24,0,128)==nil || memchr(b+152,0,64)==nil ||
 			   memchr(pagebuf+Head+i*Record+4,0,128)==nil ||
-			   b[24] || !validname((char*)pagebuf+Head+i*Record+4))
+			   !validname((char*)pagebuf+Head+i*Record+4))
 				sysfatal("malformed object %lud",child);
+			if(!(mode&DMDIR)) datavalidate(&disk,b,seen);
 			o=emalloc9p(sizeof *o); o->oid=child; o->generation=g;
 			f=createfile(parent,(char*)pagebuf+Head+i*Record+4,(char*)b+152,mode,o);
 			if(f==nil) sysfatal("duplicate image name");
@@ -242,8 +258,8 @@ fsend(Srv*)
 			lookups,lookupreads,lookupwrites,lookupreads*Block,lookupwrites*Block);
 		fprint(2,"LBAFS-IO enumeration requests=%llud reads=%llud writes=%llud readbytes=%llud writebytes=%llud\n",
 			enumerations,enumreads,enumwrites,enumreads*Block,enumwrites*Block);
-		fprint(2,"LBAFS-IO total reads=%llud writes=%llud readbytes=%llud writebytes=%llud\n",
-			disk.reads,disk.writes,disk.reads*Block,disk.writes*Block);
+		fprint(2,"LBAFS-IO total reads=%llud writes=%llud allocations=%llud readbytes=%llud writebytes=%llud\n",
+			disk.reads,disk.writes,disk.allocations,disk.reads*Block,disk.writes*Block);
 	}
 	close(disk.fd);
 	fprint(2,"LBAFS-STOP\n");
@@ -266,20 +282,26 @@ main(int argc, char **argv)
 	if(argc!=1) sysfatal("usage: lbafs [-if] [-s service] disposable-image");
 	owner=getuser(); diskopen(&disk,argv[0],format);
 	fs.tree=alloctree(owner,owner,DMDIR|0700,destroy);
-	f=fs.tree->root; o=emalloc9p(sizeof *o); o->oid=2; o->generation=1;
-	f->aux=o; f->qid.path=((uvlong)1<<32)|2;
-	blockio(&disk,2,b,0);
+	f=fs.tree->root; o=emalloc9p(sizeof *o); o->oid=disk.root; o->generation=1;
+	f->aux=o; f->qid.path=((uvlong)1<<32)|disk.root;
+	blockio(&disk,disk.root,b,0);
 	if(format) save(f,b);
-	else if(get32(b+12)!=(DMDIR|0700) || get32(b+216)!=2 || get32(b+224)!=1 || get32(b+20))
+	else if(get32(b+8) || get32(b+12)!=(DMDIR|0700) || get32(b+216)!=disk.root || get32(b+224)!=1 || get32(b+20) || get32(b+24) || get32(b+28))
 		sysfatal("malformed root");
-	seen[0]=seen[1]=seen[2]=1;
+	seen=mallocz(disk.blocks,1);
+	if(seen==nil) sysfatal("reachability allocation: %r");
+	for(i=0;i<=disk.root;i++) seen[i]=1;
 	loadchildren(f,0);
 	/* Only tombstoned, unreferenced objects may be reclaimed on clean reopen. */
-	for(i=3;i<disk.blocks;i++) if(allocated(&disk,i) && !seen[i]){
+	for(i=disk.root+1;i<disk.blocks;i++) if(allocated(&disk,i) && !seen[i]){
 		blockio(&disk,i,b,0);
-		if(memcmp(b,"LBAOBJ02",8) || !get32(b+20)) sysfatal("unreachable allocation");
-		dirfree(&disk,i);
+		if(!memcmp(b,"LBAOBJ02",8) && get32(b+20)){
+			if(!(get32(b+12)&DMDIR)) datafree(&disk,b);
+			dirfree(&disk,i);
+		}
 	}
+	for(i=disk.root+1;i<disk.blocks;i++) if(allocated(&disk,i) && !seen[i])
+		sysfatal("unreachable allocation");
 	fs.attach=fsattach; fs.create=fscreate; fs.open=fsopen;
 	fs.read=fsread; fs.write=fswrite; fs.remove=fsremove; fs.wstat=fswstat;
 	fs.destroyreq=metrics; fs.end=fsend;

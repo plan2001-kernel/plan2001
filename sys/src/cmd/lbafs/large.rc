@@ -1,0 +1,38 @@
+#!/bin/rc
+rfork ne
+fn fail { echo lbafs-large: $* >[1=2]; exit fail }
+if(! ~ $#* 1) fail 'usage: rc large.rc /path/to/6.out'
+server=$1
+6c large.c || fail compile-test
+6l -o large-test large.6 || fail link-test
+mkdir -p /tmp/lbafs-large
+ramfs -m /tmp/lbafs-large || fail ramfs
+cd /tmp/lbafs-large
+dd -if /dev/zero -of disk -bs 4096 -count 8192 >[2]/dev/null || fail image
+$server -f -i -s lbafs-large disk || fail server
+mkdir mnt
+mount -c /srv/lbafs-large mnt || fail mount
+/tmp/lbatest/lbafs/large-test exercise mnt disk || fail exercise
+unmount mnt || fail unmount
+rm /srv/lbafs-large
+$server -i -s lbafs-large-restart disk || fail restart
+mount -c /srv/lbafs-large-restart mnt || fail remount
+/tmp/lbatest/lbafs/large-test restart mnt || fail verify-restart
+unmount mnt || fail final-unmount
+rm /srv/lbafs-large-restart
+cp disk bad || fail copy-bad-image
+/tmp/lbatest/lbafs/large-test corrupt bad || fail corrupt
+if($server -s lbafs-malformed bad) fail accepted-malformed-metadata
+dd -if /dev/zero -of small -bs 4096 -count 32 >[2]/dev/null || fail small-image
+$server -f -s lbafs-small small || fail small-server
+mount -c /srv/lbafs-small mnt || fail small-mount
+/tmp/lbatest/lbafs/large-test space mnt || fail enospc
+unmount mnt || fail small-unmount
+rm /srv/lbafs-small
+dd -if /dev/zero -of large -bs 4096 -count 34000 >[2]/dev/null || fail large-image
+$server -f -i -s lbafs-big large || fail big-server
+mount -c /srv/lbafs-big mnt || fail big-mount
+/tmp/lbatest/lbafs/large-test big mnt large || fail bitmap-boundary
+unmount mnt || fail big-unmount
+rm /srv/lbafs-big
+echo LBAFS-LARGE-PASS

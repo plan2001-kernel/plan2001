@@ -16,6 +16,15 @@ The old separate `userland` repository, the experimental GCC integration, and th
 
 ## Architecture
 
+### LBAFS regular files
+
+LBAFS uses the first allocated filesystem block as each object's stable OID.
+Small regular files live in that object block. Larger files use a two-level
+direct block index; absent entries read as zero and consume no data blocks.
+The volume bitmap spans as many blocks as the volume needs. Truncation and
+removal reclaim unneeded data and index blocks. The disposable-image format
+does not promise crash recovery or atomic writes.
+
 ### One 9front source tree
 
 Keep 9front's original directory layout and its native abstractions. Architecture-specific files and approved enhancements belong in their natural 9front locations. Do not reorganize the system into parallel `kernel/`, `userland/` and `web/` operating-system trees.

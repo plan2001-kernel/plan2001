@@ -35,48 +35,73 @@ setallocated(Disk *d, ulong oid, int yes)
 void
 bitmapwrite(Disk *d)
 {
-	blockio(d,1,d->bitmap,1);
+	ulong i;
+	for(i=0;i<d->maps;i++) blockio(d,1+i,d->bitmap+i*Block,1);
+}
+void
+freeblock(Disk *d, ulong oid)
+{
+	if(oid<=d->root || oid>=d->blocks || !allocated(d,oid)) sysfatal("bad free block");
+	setallocated(d,oid,0);
+	d->free++;
+	if(oid<d->hint) d->hint=oid;
+	blockio(d,1+oid/(Block*8),d->bitmap+(oid/(Block*8))*Block,1);
 }
 void
 diskopen(Disk *d, char *path, int format)
 {
 	Dir *st;
 	uchar b[Block];
+	ulong i;
 	/* Regular files only; mkfs never creates or truncates its argument. */
 	if((st=dirstat(path)) == nil) sysfatal("stat image: %r");
 	if(st->type != 'M' || (st->mode&DMDIR) || st->length%Block ||
 	   st->length < 4*Block || st->length > (vlong)Maxblocks*Block)
-		sysfatal("need disposable regular image, 4..32768 complete blocks");
+		sysfatal("need disposable regular image, 4..1048576 complete blocks");
 	d->blocks=st->length/Block;
+	d->maps=(d->blocks+Block*8-1)/(Block*8);
+	d->root=1+d->maps;
+	d->hint=d->root+1;
+	d->bitmap=mallocz(d->maps*Block,1);
+	if(d->bitmap==nil) sysfatal("bitmap allocation: %r");
 	free(st);
 	if((d->fd=open(path,ORDWR|OCEXEC)) < 0) sysfatal("open image: %r");
 	if(format){
-		memset(b,0,Block); memmove(b,"LBAFS002",8);
-		put32(b+8,2); put32(b+16,2); put32(b+12,d->blocks); blockio(d,0,b,1);
-		memset(d->bitmap,0,Block);
-		setallocated(d,0,1); setallocated(d,1,1); setallocated(d,2,1);
+		memset(b,0,Block); memmove(b,"LBAFS003",8);
+		put32(b+8,3); put32(b+16,2); put32(b+12,d->blocks); blockio(d,0,b,1);
+		for(i=0;i<=d->root;i++) setallocated(d,i,1);
 		bitmapwrite(d);
 		memset(b,0,Block); memmove(b,"LBAOBJ02",8); put32(b+12,DMDIR|0700);
-		put32(b+216,2); put32(b+224,1); blockio(d,2,b,1);
+		put32(b+216,d->root); put32(b+224,1); blockio(d,d->root,b,1);
 		d->generation=2;
 	}else{
 		blockio(d,0,b,0);
-		if(memcmp(b,"LBAFS002",8) || get32(b+8)!=2 || get32(b+12)!=d->blocks)
+		if(memcmp(b,"LBAFS003",8) || get32(b+8)!=3 || get32(b+12)!=d->blocks)
 			sysfatal("foreign or malformed image");
 		d->generation=get32(b+16);
 		if(d->generation<2) sysfatal("bad generation");
-		blockio(d,1,d->bitmap,0); blockio(d,2,b,0);
-		if(!allocated(d,0)||!allocated(d,1)||!allocated(d,2)||memcmp(b,"LBAOBJ02",8))
+		for(i=0;i<d->maps;i++) blockio(d,1+i,d->bitmap+i*Block,0);
+		blockio(d,d->root,b,0);
+		for(i=0;i<=d->root;i++) if(!allocated(d,i)) sysfatal("malformed bitmap");
+		if(memcmp(b,"LBAOBJ02",8))
 			sysfatal("malformed root/bitmap");
 	}
+	for(i=d->root+1;i<d->blocks;i++) if(!allocated(d,i)) d->free++;
 }
 
 ulong
 allocblock(Disk *d)
 {
 	ulong i;
-	for(i=3;i<d->blocks;i++) if(!allocated(d,i)){
-		setallocated(d,i,1); bitmapwrite(d); return i;
+	for(i=d->hint;i<d->blocks;i++) if(!allocated(d,i)){
+		setallocated(d,i,1); d->hint=i+1; d->allocations++;
+		d->free--;
+		blockio(d,1+i/(Block*8),d->bitmap+(i/(Block*8))*Block,1); return i;
+	}
+	for(i=d->root+1;i<d->hint;i++) if(!allocated(d,i)){
+		setallocated(d,i,1); d->hint=i+1; d->allocations++;
+		d->free--;
+		blockio(d,1+i/(Block*8),d->bitmap+(i/(Block*8))*Block,1); return i;
 	}
 	return 0;
 }
@@ -139,7 +164,6 @@ dirfree(Disk *d, ulong oid)
 	ulong next;
 	do{
 		blockio(d,oid,b,0); next=get32(b+220);
-		setallocated(d,oid,0); oid=next;
+		freeblock(d,oid); oid=next;
 	}while(oid);
-	bitmapwrite(d);
 }

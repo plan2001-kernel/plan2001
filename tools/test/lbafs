@@ -43,12 +43,13 @@ def main():
             'cd /tmp/lbatest/lbafs; rc smoke.rc /tmp/lbatest/lbafs/6.out',
             'cd /tmp/lbatest/lbafs; rc hierarchy.rc /tmp/lbatest/lbafs/6.out',
         ]
+        commands.append('cd /tmp/lbatest/lbafs; rc large.rc /tmp/lbatest/lbafs/6.out')
         for command in commands:
             print('native:', command, flush=True)
-            output, _ = vm.aja(command, 120)
+            output, _ = vm.aja(command, 900 if 'large.rc' in command else 120)
             print(output, end='', flush=True)
-        if 'LBAFS-HIERARCHY-PASS' not in output:
-            raise vm9.VirheVM('guest did not report smoke test success')
+        if 'LBAFS-LARGE-PASS' not in output:
+            raise vm9.VirheVM('guest did not report large-file test success')
     finally:
         vm.sammuta()
 
