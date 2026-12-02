@@ -1,0 +1,36 @@
+#!/bin/rc
+rfork ne
+fn fail { echo lbafs-hierarchy: $* >[1=2]; exit fail }
+if(! ~ $#* 1) fail 'usage: rc hierarchy.rc /path/to/6.out'
+server=$1
+mkdir -p /tmp/lbafs-hierarchy
+ramfs -m /tmp/lbafs-hierarchy || fail ramfs
+cd /tmp/lbafs-hierarchy
+dd -if /dev/zero -of disk -bs 4096 -count 4096 >[2]/dev/null || fail image
+$server -f -i -s lbafs-hierarchy disk || fail server
+mkdir mnt
+mount -c /srv/lbafs-hierarchy mnt || fail mount
+mkdir mnt/ten mnt/hundred mnt/thousand || fail mkdir
+mkdir mnt/ten/nested || fail nested
+if(mkdir mnt/ten/nested) fail duplicate
+for(n in `{awk 'BEGIN{for(i=1;i<=10;i++) print i}'}) echo $n >mnt/ten/f$n
+for(n in `{awk 'BEGIN{for(i=1;i<=100;i++) print i}'}) echo $n >mnt/hundred/f$n
+for(n in `{awk 'BEGIN{for(i=1;i<=1000;i++) print i}'}) echo $n >mnt/thousand/f$n
+echo data >mnt/ten/nested/old || fail create
+mv mnt/ten/nested/old mnt/ten/nested/new || fail rename
+if(test -e mnt/ten/nested/old) fail old-name
+if(rm mnt/ten/nested) fail nonempty-removal
+if(! ~ `{ls mnt/thousand | wc -l} 1000) fail thousand-count
+unmount mnt || fail unmount
+rm /srv/lbafs-hierarchy
+$server -i -s lbafs-hierarchy-restart disk || fail restart
+mount -c /srv/lbafs-hierarchy-restart mnt || fail remount
+if(! ~ `{ls mnt/ten | wc -l} 11) fail ten-count
+if(! ~ `{ls mnt/hundred | wc -l} 100) fail hundred-count
+if(! ~ `{ls mnt/thousand | wc -l} 1000) fail thousand-restart-count
+if(! ~ `{cat mnt/ten/nested/new} data) fail restart-data
+rm mnt/ten/nested/new || fail remove
+rmdir mnt/ten/nested || fail empty-directory-removal
+unmount mnt || fail final-unmount
+rm /srv/lbafs-hierarchy-restart
+echo LBAFS-HIERARCHY-PASS

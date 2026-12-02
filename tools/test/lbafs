@@ -41,12 +41,13 @@ def main():
             'mkdir -p /tmp/lbatest && ramfs -m /tmp/lbatest && cd /tmp/lbatest && tar xf /dev/sdE1/data',
             'cd /tmp/lbatest/lbafs; objtype=amd64 mk',
             'cd /tmp/lbatest/lbafs; rc smoke.rc /tmp/lbatest/lbafs/6.out',
+            'cd /tmp/lbatest/lbafs; rc hierarchy.rc /tmp/lbatest/lbafs/6.out',
         ]
         for command in commands:
             print('native:', command, flush=True)
             output, _ = vm.aja(command, 120)
             print(output, end='', flush=True)
-        if 'LBAFS-SMOKE-PASS' not in output:
+        if 'LBAFS-HIERARCHY-PASS' not in output:
             raise vm9.VirheVM('guest did not report smoke test success')
     finally:
         vm.sammuta()
