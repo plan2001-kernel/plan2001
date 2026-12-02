@@ -58,14 +58,14 @@ jobs:
         with:
           path: ${{ env.PLAN2001_TEST_IMAGE_CACHE }}
           key: amd64-test-image-${{ vars.PLAN2001_TEST_ARCHIVE_SHA256 }}
-      - name: Fetch and verify native test image
-        run: |
-          mkdir -p "$RUNNER_TEMP/native-test"
-          tools/native-amd64/ci-image > "$RUNNER_TEMP/native-test/image.path"
       - name: Install native QEMU test tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y --no-install-recommends qemu-system-x86 ovmf mtools zstd
+      - name: Fetch and verify native test image
+        run: |
+          mkdir -p "$RUNNER_TEMP/native-test"
+          tools/native-amd64/ci-image > "$RUNNER_TEMP/native-test/image.path"
       - name: Build and smoke test in Plan2001 AMD64 QEMU
         run: |
           set -o pipefail
