@@ -158,6 +158,31 @@ Native services (auth 567, rcpu 17019, 9P 17020) listen only on the tunnel addre
 
 Always build from current `main`. Keep the previous version of everything replaced.
 
+Keep the installed 9pterm client available while building and testing its replacement.
+The new client's interactive mode requires server-side `aux/kbdfs -t`.
+Its command mode and file transfers can be checked before the server upgrade.
+Install the updated `/amd64/bin/aux/kbdfs` before using the new interactive client.
+Keep the previous client for rollback.
+
+For a keyfs upgrade, stage and install `/amd64/bin/auth/keyfs`, `/rc/bin/cpurc`
+and `/lib/namespace` together. Preserve site-specific startup configuration.
+Verify that the installed `cpurc` runs `auth/keyfs -wp -s keyfs -m /mnt/keys /adm/keys`
+before sourcing the site's `cpustart`, which runs Room's startup script.
+After reboot, check that exactly one keyfs runs, that `/srv/keyfs` belongs
+to the host owner with mode 0600, and that a fresh host-owner session can
+access `/mnt/keys`. Check ordinary-user denial with a disposable account.
+
+Before switching, verify the OCI serial rescue shell and a binary 9pterm
+round trip over WireGuard. Back up each destination file in a private
+directory and compare the backup against the original. Keep a verified copy
+of the old kernel on the ESP as well. If the release fails, use 9pterm to
+restore the backed-up binaries, scripts, kernel and matching Room web and
+firmware files, restoring `version.txt` last. Use the same controlled flush
+and reboot, then verify native login and Room again. If the replacement
+kernel fails to boot, use the OCI console and the saved ESP kernel to
+recover boot before restoring userland. Keep mutable user and application
+data out of this file rollback.
+
 1. **Native AMD64:** `tools/native-amd64/build --out ~/.cache/plan2001/NAME/deploy` (kernel `9pc64` with the boot file system's cwfs, `root.tar`). A build that stops on lost serial input can simply be run again. Optional check: `tools/native-amd64/mkimage --in …/deploy --out t.img --disk sd00 --console 0`, then `NINEPTERM=~/bin/9pterm tools/native-amd64/boottest --image t.img --disk sd00 --bus vscsi:s0:0:1` (Oracle-like virtio-scsi root).
 2. **Native programs** (accountd, asuser, ethernetd, etherws …): extract them from `root.tar` (`tar xf root.tar amd64/bin/auth/accountd …`), `put` them to `/tmp/d`, copy the old ones to a backup directory (e.g. `/usr/glenda/bakDATE`), `cp` the new ones over `/amd64/bin/…` (cp keeps the target's mode). They take effect at the next restart (above).
 3. **Kernel** (only when it changed): mount the ESP with `dossrv -f '#S/sd00/esp' espX; mount -c /srv/espX /n/esp`, then `cp /n/esp/efi/plan2001/9pc64 /n/esp/efi/plan2001/9pc64.preDATE; cp /tmp/d/9pc64 /n/esp/efi/plan2001/9pc64`, check with `md5sum`. plan9.ini is `/n/esp/efi/plan2001/plan9.ini`. Then restart.
