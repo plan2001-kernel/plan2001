@@ -48,7 +48,9 @@ kbdproc(void*)
 	for(;;){
 		while(kring.r == kring.w)
 			platwait((long*)&kring.w, kring.r, -1);
+		coherence();	/* w:n jälkeen: sivun kirjoittama data ei saa näkyä w:tä vanhempana (ARM64) */
 		msg[n] = kring.b[kring.r & (Nring-1)];
+		coherence();	/* luettu ennen kuin sivu saa paikan takaisin */
 		kring.r++;
 		if(msg[n] == 0){
 			qwrite(kbdq, msg, n+1);

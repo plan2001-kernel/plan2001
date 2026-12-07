@@ -50,8 +50,10 @@ inproc(void *v)
 			platwait((long*)&ring.w, w, -1);
 			w = ring.w;
 		}
+		coherence();	/* w:n jälkeen: sivun kirjoittama data ei saa näkyä w:tä vanhempana (ARM64) */
 		while(ring.r != w){
 			uartrecv(u, ring.b[ring.r & (Nring-1)]);
+			coherence();	/* luettu ennen kuin sivu saa paikan takaisin */
 			ring.r++;
 		}
 	}
