@@ -592,6 +592,25 @@ class Testi:
         self.odota("revoke: alice2:n istunto päättyi", self.kysy("session " + ta2), "error no such session")
         self.odota("revoke: alice2 ei kirjaudu", l(alice2), "error no such passkey")
         self.odota("revoke: viimeistä ei", self.kysy("revoke %s %s" % (self.ta, h1)), "error it is the account's last")
+
+        # haaste toisella yhteydellä: puhelimen sivu menettää yhteytensä, kun toinen sovellus tekee passkeyn
+        def toisella(odota):
+            w = self.ws()
+            try:
+                f, r = self.haaste(w, "challenge login")
+            finally:
+                w.close()
+            if f is None:
+                return r
+            time.sleep(odota)
+            a = alice.authdata(RP, 0x05, alice.count)
+            cl = client("webauthn.get", f[1], self.origin)
+            sig = alice.key.sign(a + hashlib.sha256(cl).digest(), ec.ECDSA(hashes.SHA256()))
+            return self.kysy("login %s %s %s %s -" % (alice.id, b64u(a), b64u(cl), b64u(sig)))
+
+        self.odota("login: haaste toisella yhteydellä", toisella(0), "ok ")
+        # Chaltime 120 s: päättynyt haaste kerrotaan päättyneeksi, ei puuttuvaksi
+        self.odota("login: päättynyt haaste toisella yhteydellä", toisella(121), "error the challenge has ended")
         # tuoreus (-R 20)
         time.sleep(21)
         r, _ = self.add(self.ta, Passkey())
