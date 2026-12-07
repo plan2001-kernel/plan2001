@@ -152,10 +152,13 @@ async function show(name) {
 		const li = document.createElement('li');
 		li.dataset.cred = h;
 		const when = (t) => (Number(t) ? new Date(Number(t) * 1000).toLocaleString() : 'never');
+		// solmuina, ei innerHTML:nä: sivu toimii Trusted Typesin (CSP) alla
 		const span = document.createElement('span');
-		span.innerHTML = '<span></span><br><small></small>';
-		span.firstChild.textContent = unlabel(lab) || 'passkey';
-		span.lastChild.textContent = `made ${when(created)}, last used ${when(last)}`;
+		const label = document.createElement('span');
+		label.textContent = unlabel(lab) || 'passkey';
+		const used = document.createElement('small');
+		used.textContent = `made ${when(created)}, last used ${when(last)}`;
+		span.append(label, document.createElement('br'), used);
 		const b = document.createElement('button');
 		b.textContent = 'Remove';
 		b.onclick = () => run(() => revoke(h));
