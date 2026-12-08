@@ -1,0 +1,45 @@
+diff --git a/sys/src/9/port/sdnvme.c b/sys/src/9/port/sdnvme.c
+index eb32fe063d669e7b9bd1553af2565b6fab1e1536..cd7045182c9a9c3b62f2cc5e289130b2bc4e3a30 100644
+--- a/sys/src/9/port/sdnvme.c
++++ b/sys/src/9/port/sdnvme.c
+@@ -276,6 +276,26 @@ nvmebio(SDunit *u, int lun, int write, void *a, long count, uvlong lba)
+ 	return p - (uchar*)a;
+ }
+ 
++static int
++nvmeflush(SDunit *u)
++{
++	u32int *e;
++	Ctlr *ctlr;
++	WS ws;
++
++	ctlr = u->dev->ctlr;
++	if((ctlr->ident[525] & 1) == 0)
++		return 0;	/* no volatile write cache */
++	e = qcmd(&ws, ctlr, 0, 0x00, ctlr->nsid[u->subno], nil, 0);
++	e[10] = 0;
++	e[11] = 0;
++	e[12] = 0;
++	e[13] = 0;
++	e[14] = 0;
++	e[15] = 0;
++	return wcmd(&ws, e) == 0 ? 0 : -1;
++}
++
+ static int
+ nvmerio(SDreq *r)
+ {
+@@ -284,8 +304,11 @@ nvmerio(SDreq *r)
+ 	SDunit *u;
+ 
+ 	u = r->unit;
+-	if(r->cmd[0] == 0x35 || r->cmd[0] == 0x91)
+-		return sdsetsense(r, SDok, 0, 0, 0);
++	if(r->cmd[0] == 0x35 || r->cmd[0] == 0x91){
++		if(nvmeflush(u) == 0)
++			return sdsetsense(r, SDok, 0, 0, 0);
++		return sdsetsense(r, SDcheck, 3, 0xc, 2);
++	}
+ 	if((i = sdfakescsi(r)) != SDnostatus)
+ 		return r->status = i;
+ 	if((i = sdfakescsirw(r, &lba, &count, &rw)) != SDnostatus)

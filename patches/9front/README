@@ -304,6 +304,15 @@ ethervirtio-poll.diff
 		ring is notified only when buffers were added.  ifstat counts
 		completions found without an interrupt (npoll) and failed
 		receive block allocations (nnobuf).  2026-11-28.
+sdnvme-flush.diff
+		port/sdnvme.c: SYNCHRONIZE CACHE (0x35, 0x91) returned success
+		without sending anything, so on a drive with a volatile write
+		cache (Identify Controller VWC) writes a caller had made durable
+		could be lost on power failure; the cache was only written
+		back by the shutdown notification at fshalt.  It now sends an
+		NVMe Flush for the unit's namespace and reports a failure as
+		check condition (medium error, as sdiahci and sdvirtio do).  A
+		drive without a volatile write cache succeeds at once.  #91.
 
 kbdfs-text-terminal.diff
 		aux/kbdfs -t columns: ANSI terminal echo with cell erasure,

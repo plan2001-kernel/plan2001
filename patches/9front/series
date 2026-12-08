@@ -16,6 +16,7 @@ keyfs-rename-pakhash.diff	fix		local; upstream candidate
 cwfs-gidspace-compact.diff	fix		local; upstream candidate
 cwfs-fid-lifecycle.diff		fix		local; upstream candidate
 ethervirtio-poll.diff		fix		local; upstream candidate
+sdnvme-flush.diff		fix		local; upstream candidate
 # WASM32 architecture
 libc-9syscall-wasm32.diff	wasm32		local
 libthread-wasm32.diff		wasm32		local
