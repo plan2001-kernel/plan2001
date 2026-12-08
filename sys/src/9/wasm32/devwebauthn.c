@@ -176,6 +176,7 @@ wawrite(Chan *c, void *a, long n, vlong)
 	}
 	while(ans->word == 0)
 		tsleep(&up->sleep, return0, nil, 50);
+	coherence();	/* wordin jälkeen: sivun kirjoittama vastaus ei saa näkyä sitä vanhempana (ARM64) */
 	poperror();
 	if(ans->word < 0 || ans->word >= sizeof ans->buf)
 		error("no answer from the page");

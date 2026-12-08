@@ -114,7 +114,9 @@ getc(Uart*)
 
 	while((w = ring.w) == ring.r)
 		platwait((long*)&ring.w, w, -1);
+	coherence();	/* w:n jälkeen: sivun kirjoittama data ei saa näkyä w:tä vanhempana (ARM64) */
 	c = ring.b[ring.r & (Nring-1)];
+	coherence();	/* luettu ennen kuin sivu saa paikan takaisin */
 	ring.r++;
 	return c;
 }
