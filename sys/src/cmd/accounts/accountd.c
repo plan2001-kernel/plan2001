@@ -1065,7 +1065,11 @@ freechal(Chal *h)
 	free(h);
 }
 
-/* the connection's new challenge, kept for another connection too (the oldest go beyond Maxchals) */
+/*
+ * the connection's new challenge, kept for another connection too (the
+ * oldest go beyond Maxchals); an ended one is kept Chaltime more, so a
+ * late answer is told it ended
+ */
 static void
 keepchal(Conn *c)
 {
@@ -1083,7 +1087,7 @@ keepchal(Conn *c)
 	chals = h;
 	n = 0;
 	for(l = &chals; *l != nil;){
-		if((*l)->expires <= time(0) || n >= Maxchals){
+		if((*l)->expires + Chaltime <= time(0) || n >= Maxchals){
 			h = *l;
 			*l = h->next;
 			freechal(h);
@@ -1137,9 +1141,8 @@ adoptchal(Conn *c, char *client64, char *type)
 	qlock(&challk);
 	for(l = &chals; *l != nil; l = &(*l)->next){
 		h = *l;
-		if(h->op == Cnone || h->expires <= time(0) || waclient((char*)client, n, type, h->chal, origins, norigins) != nil)
+		if(h->op == Cnone || waclient((char*)client, n, type, h->chal, origins, norigins) != nil)
 			continue;
-		/* kept, used (Cnone) until it ends: its own connection can not use it again */
 		strecpy(c->chal, c->chal+sizeof c->chal, h->chal);
 		c->op = h->op;
 		free(c->bound);
@@ -1147,7 +1150,12 @@ adoptchal(Conn *c, char *client64, char *type)
 		strecpy(c->handle, c->handle+sizeof c->handle, h->handle);
 		c->expires = h->expires;
 		c->adopted = 1;
-		h->op = Cnone;
+		/*
+		 * kept, used (Cnone) until it ends: its own connection can not use
+		 * it again; an ended one only gets takechal's "the challenge has ended"
+		 */
+		if(h->expires > time(0))
+			h->op = Cnone;
 		break;
 	}
 	qunlock(&challk);
