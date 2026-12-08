@@ -129,8 +129,11 @@ main(int argc, char **argv)
 	if((a = askaccountd(fd, a)) == nil)
 		sysfatal("accountd: %r");
 	hangupaccountd(fd);
+	/* virhe ennen tokenizea: se katkoo vastauksen, ja syy katoaisi */
+	if(strncmp(a, "error ", 6) == 0)
+		sysfatal("%s", a+6);
 	if(tokenize(a, f, nelem(f)) != 4 || strcmp(f[0], "ok") != 0)
-		sysfatal("%s", strncmp(a, "error ", 6) == 0 ? a+6 : "accountd: bad answer");
+		sysfatal("accountd: bad answer");
 
 	if(pipe(p) < 0)
 		sysfatal("pipe: %r");

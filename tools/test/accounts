@@ -796,6 +796,7 @@ class Testi:
         self.odota("logout: alice", self.kysy("logout " + self.ta), "ok")
         t = self.aja("auth/asuser cat /dev/user", stdin=(self.ta + "\n").encode(), aikaraja=60)
         tk.ok("asuser: päättynyt istunto hylätään", t.koodi != 0 and "alice" not in t.stdout, t)
+        tk.ok("asuser: hylkäyksen syy accountd:ltä", "no such session" in t.stderr, t)
         self.odota("disable frank", self.account("disable", "frank"), "ok")
         t = self.aja("auth/asuser cat /dev/user", stdin=(self.tf + "\n").encode(), aikaraja=60)
         tk.ok("asuser: suljettu tili hylätään", t.koodi != 0 and "frank" not in t.stdout, t)
