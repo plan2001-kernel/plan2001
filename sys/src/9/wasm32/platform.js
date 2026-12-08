@@ -1531,13 +1531,14 @@ export async function boot(url, front = {}) {
 	 * (and one shorter than its header or longer than ETHERMAXTU, 1514);
 	 * what goes out is dropped while the WebSocket is not open or holds
 	 * more than ETHERQ.  link is 1 while it is open; closed, it is opened
-	 * again, a second later, then longer each time up to a minute.  A site's
+	 * again, a second later, then longer each time up to a minute, or at once
+	 * when the page comes back (visible, online, pageshow).  A site's
 	 * network (docs/network.md, front.ticket): its first word is the ticket,
 	 * the link up at the gateway's ok; its "ticket T" renews it, its error
 	 * about it drops it - no ticket, no WebSocket, the link down
 	 */
 	const NERING = 256*1024, ETHERQ = 1024*1024;	/* a power of 2: the counters run modulo 2^32, the index masked */
-	const ether = { ring: 0, ws: null, wait: 1000 };
+	const ether = { ring: 0, ws: null, wait: 1000, timer: 0 };
 	ether.word = (o, v) => { const i32 = new Int32Array(mem.buffer); Atomics.store(i32, (ether.ring + o) >> 2, v); Atomics.notify(i32, (ether.ring + 4) >> 2); };
 	ether.put = (f) => {
 		const i32 = new Int32Array(mem.buffer), u8 = new Uint8Array(mem.buffer), R = ether.ring;
@@ -1551,6 +1552,8 @@ export async function boot(url, front = {}) {
 		Atomics.notify(i32, (R + 4) >> 2);
 	};
 	ether.connect = () => {
+		clearTimeout(ether.timer);
+		ether.timer = 0;
 		if (!front.ws || /\/\/0\.0\.0\.0:0$/.test(front.ws)) return;	/* no gateway: the link stays down */
 		const ticket = front.ticket ? front.ticket.get() : null;
 		if (front.ticket && !ticket) return;
@@ -1571,7 +1574,7 @@ export async function boot(url, front = {}) {
 			if (ether.ws !== ws) return;
 			ether.ws = null;
 			ether.word(8, 0);
-			setTimeout(ether.connect, ether.wait);
+			ether.timer = setTimeout(ether.connect, ether.wait);
 			ether.wait = Math.min(ether.wait * 2, 60000);
 		};
 		ws.onmessage = (e) => {
@@ -1586,6 +1589,19 @@ export async function boot(url, front = {}) {
 		};
 	};
 	ether.start = (ring) => { ether.ring = ring; ether.connect(); };
+	/*
+	 * Sivu palaa taustalta tai verkko palaa: yhteys heti, ei kasvaneen
+	 * odotuksen (enintään minuutti) jälkeen.  Avoimeen tai avautuvaan
+	 * WebSocketiin ei kosketa.
+	 */
+	ether.resume = () => {
+		if (!ether.ring || ether.ws || document.visibilityState === 'hidden') return;
+		ether.wait = 1000;
+		ether.connect();
+	};
+	document.addEventListener('visibilitychange', ether.resume);
+	window.addEventListener('online', ether.resume);
+	window.addEventListener('pageshow', ether.resume);
 	ether.send = (b) => {
 		const ws = ether.ws;
 		if (b.length >= 14 && b.length <= 1514 && ws?.readyState === 1 && ws.bufferedAmount < ETHERQ) ws.send(b);
