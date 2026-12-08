@@ -92,7 +92,9 @@ the same each time in one browser (localStorage).  What comes in the page
 writes into the card's ring in kernel memory, and a kproc gives it to
 devether; past a full ring a frame is dropped, as a card's would be.
 What goes out goes to the page a frame at a time, and is dropped while
-the WebSocket is not open or is full.  The link is up while it is open.
+the WebSocket is not open or is full.  The link is up while it is open;
+closed, it is opened again after a pause that doubles up to a minute, or
+at once when the page comes back (visible again, online, pageshow).
 A frame shorter than its header or longer than 1514 bytes is dropped
 both ways, never cut to size: the wire is not trusted.  The other end is
 the machine's gateway (`tools/gateway`): a switch, the machines on it
