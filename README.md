@@ -154,9 +154,18 @@ Native services (auth 567, rcpu 17019, 9P 17020) listen only on the tunnel addre
 - Logs: `/adm/room/start.log`, `/adm/room/account.log`, `/adm/room/events.log`, `/adm/room/ether.log`, `/adm/room/push.log`, `/sys/log/{www,https,auth,listen,wg}`; `/dev/kmesg`.
 - `/sys/log/*` must stay `a-rw-rw--w-` (`chmod 662; chmod +a`): rc-httpd runs as none.
 
+### Releases and the production version
+
+plan2001.com runs a frozen release; `main` is development and is normally ahead of it. Production changes only with the owner's explicit approval.
+
+- **Production tag:** the newest annotated `prod-YYYY-MM-DD` tag (with a `.N` suffix for a hotfix) marks the commit running on plan2001.com. Room carries the same tag on its matching commit in `plan2001-kernel/room`. Tag a release when it is deployed, not before. `ci-*` tags are CI test images, not releases.
+- **Scheduled update:** in an agreed update window, deploy a release candidate built from `main` and tagged `rc-YYYY-MM-DD` in both repositories. It is first deployed and accepted on a separate test server, including the rollback below, then deployed unchanged to plan2001.com and tagged `prod-…`. `git log prod-…..rc-…` is the change list for the window.
+- **Hotfix:** only for a serious defect in production (security, data loss, service outage). Branch `hotfix/…` from the current `prod-…` tag, make the smallest fix there, also merge the fix into `main`, deploy from the hotfix branch and tag it `prod-….N`. Never deploy an urgent fix from `main` between windows: it would bring every untested change since the release with it.
+- **Test server:** has its own name and TLS certificate, its own WebAuthn RP ID, accounts, keys and WireGuard keys, and never holds a copy of production data. It runs the same native AMD64 build on virtio-scsi as production, so that phones can check passkeys, the PWA, push notifications and the WASM32 machine on ARM64.
+
 ### Deployment
 
-Always build from current `main`. Keep the previous version of everything replaced.
+Build from the release being deployed: the `rc-…` tag for a scheduled update, the `hotfix/…` branch for a hotfix (above). Keep the previous version of everything replaced.
 
 Keep the installed 9pterm client available while building and testing its replacement.
 The new client's interactive mode requires server-side `aux/kbdfs -t`.
