@@ -1,0 +1,102 @@
+#!/usr/bin/env python3
+"""Check that SYNCHRONIZE CACHE reaches disposable AMD64 QEMU NVMe disks as a Flush."""
+import argparse
+from pathlib import Path
+import re
+import runpy
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/native-amd64'))
+import vm9
+
+
+FIXTURES = ('flush', 'fail')
+
+
+def require(condition, message):
+    if not condition:
+        raise vm9.VirheVM(message)
+
+
+def drives(out):
+    args = []
+    for name in FIXTURES:
+        image = out / f'{name}.img'
+        with image.open('xb') as disk:
+            disk.truncate(8 << 20)
+            disk.write(f'NVMe test {name}\n'.encode())
+        config = f'file={image}'
+        if name == 'fail':
+            rules = out / f'{name}.conf'
+            rules.write_text('[inject-error]\nevent = "flush_to_disk"\niotype = "flush"\nerrno = "5"\n')
+            config = f'file=blkdebug:{rules}:{image}'
+        # cache=writeback: the controller reports a volatile write cache (VWC);
+        # blkdebug fails the fail disk's flush with EIO
+        args += ['-drive', f'{config},format=raw,if=none,id={name},cache=writeback,werror=report,rerror=report',
+                 '-device', f'nvme,drive={name},serial=p2001{name}']
+    return args
+
+
+def stats(vm, name):
+    result, = [disk['stats'] for disk in vm.qmp('query-blockstats') if disk.get('device') == name]
+    return result
+
+
+def flushes(trace):
+    # QEMU's NVMe device does not count Flush in query-blockstats; its trace does
+    return trace.read_text(errors='replace').count("'NVME_NVM_CMD_FLUSH'") if trace.exists() else 0
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', required=True, type=Path, help='AMD64 image with the kernel under test')
+    parser.add_argument('--out', required=True, type=Path)
+    args = parser.parse_args()
+    out = args.out.resolve()
+    if ROOT in (out, *out.parents):
+        parser.error('--out must be outside the repository')
+    out.mkdir(parents=True, exist_ok=False)
+
+    boot = out / 'boot.img'
+    subprocess.check_call(['cp', '--reflink=auto', '--sparse=always', args.image, boot])
+    runpy.run_path(str(ROOT / 'tools/native-amd64/boottest'))['esp_ini'](boot, out)
+    source = Path(__file__).with_suffix('.c').resolve()
+    transfer = vm9.tar_levylle(str(out / 'in.img'), [('nvme.c', str(source))])
+    vm = vm9.Kone([(str(boot), 'raw', False, 'hd'), (transfer, 'raw', False, 'hd')],
+                  vm9.Ovmf.etsi(), str(out / 'guest.log'), ylim=drives(out), qmp=True)
+    trace = out / 'nvme.trace'
+    vm.ylim += ['-trace', f'enable=pci_nvme_io_cmd,file={trace}']
+    replies = {}
+    try:
+        vm.kaynnista()
+        vm9.kaynnista_9front(vm, 300)
+        vm.aja('mkdir -p /tmp/nvme && cd /tmp/nvme && tar xf /dev/sdE1/data')
+        vm.aja('cd /tmp/nvme && 6c nvme.c && 6l nvme.6')
+        units, _ = vm.aja('grep -l p2001 /dev/sd*/ctl')
+        for name in FIXTURES:
+            unit, = [Path(ctl).parent for ctl in units.split()
+                     if f'p2001{name}' in vm.aja(f'cat {ctl}')[0]]
+            before = stats(vm, name)
+            sent = flushes(trace)
+            output, _ = vm.aja(f'/tmp/nvme/6.out {unit}')
+            print(name, output, end='', flush=True)
+            replies[name] = output
+            after = stats(vm, name)
+            require(after['wr_operations'] > before['wr_operations'], f'{name}: the write did not reach the backend')
+            sent = flushes(trace) - sent
+            print(f'NVMe {name}: {sent} Flush command(s) to the controller', flush=True)
+            require(sent >= 1, f'{name}: SYNCHRONIZE CACHE sent no NVMe Flush')
+    finally:
+        vm.sammuta()
+
+    require(re.search(r'^NVMe flush status=0$', replies['flush'], re.M), 'flush: expected status 0')
+    require(re.search(r'^NVMe flush status=2$', replies['fail'], re.M),
+            'fail: a failed Flush was not reported as check condition')
+    print('NVME-FLUSH-PASS', flush=True)
+
+
+if __name__ == '__main__':
+    main()
