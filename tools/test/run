@@ -11,6 +11,7 @@
 #   4096 bytes), fork, forkloop (2000 forks), spawn, spawnrc, rc, rci, c3a (notes,
 #   rendezvous), failfork (a child without a Worker), rfmem, threads,
 #   preempt, rfmemloop, failhelper, failrfmem (rfork(RFMEM) undone),
+#   sema (semacquire, tsemacquire, semrelease),
 #   init (/boot/console: kbdfs, rc, äåö, DEL), procargs, notekill, fault,
 # - the screen, keyboard and mouse: clock, keys, mouse, hello, dclock,
 #   bytes, rc3, rci3 (3c's tests), rioclock, riorc, boot (/boot/init as
@@ -25,6 +26,7 @@
 # - the page's plan9.ini: pageini
 # - the install (build/dist: tools/dist): install, the live image, inst/start, the boot from the disk;
 #   dist, the distribution's own ISO installed, its git and a small build on the machine (only when named);
+#   installcwfs, installgefs, the same with cwfs64x and gefs (only when named);
 #   isofile, the ISO from this computer (?iso=file);
 #   pwa, the installed system started offline from the PWA's cache (tools/test/pwaoffline; only when named)
 #   PLAN9=... tools/test/run [NAME...]	all without NAMEs
@@ -86,6 +88,7 @@ want c3a $names && run c3a '["/bin/c3a"]'
 want failfork $names && run failfork '["/bin/c3a", "-f"]' '[]' '&failfork=1'
 want rfmem $names && run rfmem '["/bin/rfmem"]'
 want threads $names && run threads '["/bin/threads"]'
+want sema $names && run sema '["/bin/sema"]'
 want preempt $names && run preempt '["/bin/preempt"]'
 want rfmemloop $names && HALTWAIT=200 run rfmemloop '["/bin/rc", "-c", "for(i in 1 2 3 4 5 6 7 8 9 10) { threads >/dev/null; rfmem >/dev/null; preempt >/dev/null }; echo ten rounds; threads | echo the pipe closed; ~ $status *'"'"'write on closed pipe'"'"'* && echo threads ended by its note"]'
 want failhelper $names && run failhelper '["/bin/c3b"]' '[]' '&failhelper=1'
@@ -218,6 +221,30 @@ if want install $names; then
 		echo "test: install: skipped (no build/dist: PLAN9=... tools/dist)"
 	fi
 fi
+# install with cwfs64x and with gefs instead of hjfs (#86: their queues' semacquire and
+# semrelease), the rest as install; the boot from the disk with that root.  Only when named
+for fs in cwfs gefs; do
+	if [[ " $names " == *" install$fs "* ]]; then
+		if [ -d "$root/build/dist/root" ]; then
+			case $fs in
+			cwfs)	bin=cwfs64x; parts='["File system", "cwfs64x\n"]'
+				fsq='["Cwfs cache partition", "\n"], ["Cwfs worm partition", "\n"], ["Cwfs other partition", "\n"], ["Ream the filesystem", "\n"]';;
+			gefs)	bin=gefs; parts='["File system", "gefs\n"]'
+				fsq='["Gefs partition", "\n"], ["Ream the filesystem", "\n"]';;
+			esac
+			fsinst=${inst/'["File system", "hjfs\n"]'/$parts}
+			fsinst=${fsinst/'["Hjfs partition", "\n"], ["cache (MB)", "\n"], ["Ream the filesystem", "\n"]'/$fsq}
+			"$here/iso" >/dev/null
+			gateway up
+			SITE=$root/build/test/dist SENDWAIT=1800 HALTWAIT=1800 EXPECTJS="window.plan9firmware === 'disk'" \
+				THEN='["/bin/rc", "/boot/init", "echo bootargs $bootargs; ls -d /dist/9front /wasm32/bin/'$bin'; sed 1q /adm/timezone/local; echo written on the installed root >/usr/glenda/tmp/x && cat /usr/glenda/tmp/x; fshalt -r >/dev/null >[2=1]"]' \
+				run install$fs '["/bin/rc", "/boot/init", ". /rc/bin/termrc; ramfs; inst/start"]' "$fsinst" '&noreboot=1&boot=disk'
+			gateway down
+		else
+			echo "test: install$fs: skipped (no build/dist: PLAN9=... tools/dist)"
+		fi
+	fi
+done
 # the distribution's ISO on this computer (?iso=file: the page's chooser, given the small ISO as a person
 # chooses it): sdW1 read from the File, nothing downloaded, its 9660 the machine's
 if want isofile $names; then

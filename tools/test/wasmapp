@@ -376,8 +376,8 @@ def main():
 			if want is not None and os.environ.get('EXPECTTAIL'):
 				i = got.find(want.split(b'\n')[0])
 				got = got[i:] if i >= 0 else got
-			if want is not None and os.environ.get('MASKPIDS'):	# "prog pid: msg" (wait, notes): the pid N
-				mask = lambda b: re.sub(rb"([A-Za-z0-9_.]+) [0-9]+: ", rb"\1 N: ", b)
+			if want is not None and os.environ.get('MASKPIDS'):	# "prog pid: msg" (wait, notes): the pid N; cwfs's halt time
+				mask = lambda b: re.sub(rb"halted at [^\r\n]*", b"halted at T.", re.sub(rb"([A-Za-z0-9_.]+) [0-9]+: ", rb"\1 N: ", b))
 				got, want = mask(got), mask(want)
 			if want is not None and got != want:
 				sys.stdout.write(got.decode(errors='backslashreplace'))
