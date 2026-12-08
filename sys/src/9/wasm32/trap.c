@@ -45,6 +45,7 @@ Syscall	sysbind, syschdir, sysclose, sysdup, sysalarm, sysexec, sysexits,
 	sysbrk_, sysremove, sysnotify, sysnoted, sysunmount, sysfversion,
 	syserrstr, sysstat, sysfstat, syswstat, sysfwstat, sysmount, sysawait,
 	syspread, syspwrite, sysrendezvous, sysyield, sysspawn;
+static Syscall	syssemacquire, systsemacquire, syssemrelease;
 vlong	sysseekv(va_list);
 vlong	sysnsecv(va_list);
 
@@ -92,7 +93,35 @@ static Sys systab[] =
 [RENDEZVOUS]	sysrendezvous, nil, "ii",
 [YIELD]		sysyield, nil, "",
 [SPAWN]		sysspawn, nil, "sAFi",
+[SEMACQUIRE]	syssemacquire, nil, "ii",
+[SEMRELEASE]	syssemrelease, nil, "ii",
+[TSEMACQUIRE]	systsemacquire, nil, "ii",
 };
+
+/*
+ * Semaforin odottaja (semacquire, tsemacquire).  Ohjelman laskuriin
+ * koskee vain muistin oma Worker (semprep kutsun valmistelussa), joten
+ * semrelease antaa vuoron suoraan jonossa odottavalle laskuria
+ * kasvattamatta; odottaja nukkuu ytimessä, rfork(RFMEM)-prosessilla
+ * apulaisensa Workerissa, joka ei näe ohjelman muistia.
+ */
+typedef struct Semw Semw;
+struct Semw
+{
+	Rendez;
+	void	*mem;		/* muistiryhmä (Umem) tai yksinään prosessi */
+	ulong	addr;		/* laskurin osoite ohjelman muistissa */
+	int	granted;	/* semrelease antoi vuoron */
+	int	queued;
+	Semw	*next;
+};
+
+static struct
+{
+	Lock;
+	Semw	*head;
+	Semw	**tail;
+} semq;
 
 typedef struct Call Call;
 struct Call
@@ -111,7 +140,9 @@ struct Call
 	Sys	*s;
 	vlong	r;
 	int	failed;		/* an error before the call or in it: r -1, errstr the call's */
+	int	done;		/* valmis jo valmistelussa (semprep): r sen tulos */
 	int	heap;		/* malloc'd (sysprep), not on syscall's stack */
+	Semw	sem;		/* semacquire: odottaja jonossa */
 };
 
 static int
@@ -330,6 +361,160 @@ callerr(Call *c)
 	c->failed = 1;
 }
 
+/* jonosta pois; semq lukittuna */
+static void
+semdequeue(Semw *w)
+{
+	Semw **l;
+
+	if(!w->queued)
+		return;
+	for(l = &semq.head; *l != nil; l = &(*l)->next)
+		if(*l == w){
+			*l = w->next;
+			if(semq.tail == &w->next)
+				semq.tail = l;
+			break;
+		}
+	w->queued = 0;
+}
+
+static int
+semgranted(void *v)
+{
+	return ((Semw*)v)->granted;
+}
+
+/*
+ * semacquire, tsemacquire ja semrelease ohjelman laskurissa (9frontin
+ * port/sysproc.c:n semantiikka): kutsun valmistelussa, muistin omassa
+ * Workerissa.  Valmis kutsu: c->done ja c->r; estyvä jää jonoon ja
+ * odottaa callrunissa (syssemacquire).
+ */
+static void
+semprep(Call *c)
+{
+	Semw *w, **l;
+	ulong a;
+	long v, delta;
+	void *mem;
+
+	if(c->n != SEMACQUIRE && c->n != TSEMACQUIRE && c->n != SEMRELEASE)
+		return;
+	a = c->u[0];
+	if(a & (sizeof(long)-1))
+		error(Ebadarg);
+	mem = up->umem != nil ? (void*)up->umem : (void*)up;
+	lock(&semq);
+	if(semq.tail == nil)
+		semq.tail = &semq.head;
+	if(platcopyin(&v, a, sizeof v) < 0){
+		unlock(&semq);
+		error(Ebadarg);
+	}
+	if(c->n == SEMRELEASE){
+		/* vuoro jonon odottajille ensin, järjestyksessä; loput laskuriin */
+		delta = c->u[1];
+		if(delta < 0 || v < 0){
+			unlock(&semq);
+			error(Ebadarg);
+		}
+		c->r = v + delta;
+		for(l = &semq.head; delta > 0 && (w = *l) != nil; ){
+			if(w->mem != mem || w->addr != a){
+				l = &w->next;
+				continue;
+			}
+			*l = w->next;
+			if(semq.tail == &w->next)
+				semq.tail = l;
+			w->queued = 0;
+			w->granted = 1;
+			wakeup(w);
+			delta--;
+		}
+		v += delta;
+	}else if(v < 0){
+		unlock(&semq);
+		error(Ebadarg);
+	}else if(v > 0){
+		v--;
+		c->r = 1;
+	}else if(c->u[1] == 0){
+		/* ei estävä semacquire tai tsemacquire(addr, 0) */
+		unlock(&semq);
+		c->r = 0;
+		c->done = 1;
+		return;
+	}else{
+		w = &c->sem;
+		w->mem = mem;
+		w->addr = a;
+		w->granted = 0;
+		w->next = nil;
+		w->queued = 1;
+		*semq.tail = w;
+		semq.tail = &w->next;
+		unlock(&semq);
+		return;
+	}
+	if(platcopyout(a, &v, sizeof v) < 0){
+		unlock(&semq);
+		error(Ebadarg);
+	}
+	unlock(&semq);
+	c->done = 1;
+}
+
+/* odota vuoroa (ms 0: ikuisesti): 1 sai, 0 aika loppui; keskeytys on virhe, ellei vuoroa jo annettu */
+static uintptr
+semwait(ulong ms)
+{
+	Semw *w;
+	int g;
+
+	w = &((Call*)up->hcall)->sem;
+	if(waserror()){
+		lock(&semq);
+		g = w->granted;
+		semdequeue(w);
+		unlock(&semq);
+		if(!g)
+			nexterror();
+		return 1;
+	}
+	if(ms == 0)
+		sleep(w, semgranted, w);
+	else
+		tsleep(w, semgranted, w, ms);
+	poperror();
+	lock(&semq);
+	g = w->granted;
+	semdequeue(w);
+	unlock(&semq);
+	return g;
+}
+
+static uintptr
+syssemacquire(va_list)
+{
+	return semwait(0);
+}
+
+static uintptr
+systsemacquire(va_list list)
+{
+	va_arg(list, ulong);
+	return semwait(va_arg(list, ulong));
+}
+
+/* semprep teki sen jo; tänne ei tulla */
+static uintptr
+syssemrelease(va_list)
+{
+	return ((Call*)up->hcall)->r;
+}
+
 /* the program's arguments into the kernel */
 static void
 callprep(Call *c, int n, ulong a)
@@ -350,6 +535,7 @@ callprep(Call *c, int n, ulong a)
 	if(platcopyin(c->u, a, nwords(c->s->args)*BY2WD) < 0)
 		error(Ebadarg);
 	marshal(c, c->s->args);
+	semprep(c);
 	poperror();
 }
 
@@ -359,7 +545,7 @@ callrun(Call *c)
 {
 	int nerrlab;
 
-	if(c->failed)
+	if(c->failed || c->done)
 		return;
 	nerrlab = up->nerrlab;
 	if(waserror()){
@@ -426,6 +612,9 @@ callabort(Proc *p)
 	if((c = p->hcall) == nil)
 		return;
 	p->hcall = nil;
+	lock(&semq);
+	semdequeue(&c->sem);
+	unlock(&semq);
 	for(i = 0; i < c->nb; i++)
 		free(c->b[i].k);
 	c->nb = 0;
@@ -471,7 +660,7 @@ sysprep(Proc *p, int n, ulong a)
 	c->heap = 1;
 	p->hcall = c;
 	p->hdone = 0;
-	if(c->failed || local(n)){
+	if(c->failed || c->done || local(n)){
 		callrun(c);
 		return 1;
 	}

@@ -11,6 +11,7 @@
 #   4096 bytes), fork, forkloop (2000 forks), spawn, spawnrc, rc, rci, c3a (notes,
 #   rendezvous), failfork (a child without a Worker), rfmem, threads,
 #   preempt, rfmemloop, failhelper, failrfmem (rfork(RFMEM) undone),
+#   sema (semacquire, tsemacquire, semrelease),
 #   init (/boot/console: kbdfs, rc, äåö, DEL), procargs, notekill, fault,
 # - the screen, keyboard and mouse: clock, keys, mouse, hello, dclock,
 #   bytes, rc3, rci3 (3c's tests), rioclock, riorc, boot (/boot/init as
@@ -86,6 +87,7 @@ want c3a $names && run c3a '["/bin/c3a"]'
 want failfork $names && run failfork '["/bin/c3a", "-f"]' '[]' '&failfork=1'
 want rfmem $names && run rfmem '["/bin/rfmem"]'
 want threads $names && run threads '["/bin/threads"]'
+want sema $names && run sema '["/bin/sema"]'
 want preempt $names && run preempt '["/bin/preempt"]'
 want rfmemloop $names && HALTWAIT=200 run rfmemloop '["/bin/rc", "-c", "for(i in 1 2 3 4 5 6 7 8 9 10) { threads >/dev/null; rfmem >/dev/null; preempt >/dev/null }; echo ten rounds; threads | echo the pipe closed; ~ $status *'"'"'write on closed pipe'"'"'* && echo threads ended by its note"]'
 want failhelper $names && run failhelper '["/bin/c3b"]' '[]' '&failhelper=1'

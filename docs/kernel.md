@@ -45,6 +45,14 @@ page boots it as firmware boots a PC's kernel (`docs/boot.md`).
 - fork: 3l's unwind and rewind of the stack (`docs/wasm32.md`); the
   kernel copies the memory for the child's Worker.  rfork(RFMEM) shares
   it: the child's Worker gets the same Memory.
+- semacquire, tsemacquire and semrelease (system calls 37, 52 and 38,
+  `trap.c`), with 9front's semantics, for cwfs's and gefs's queues: the
+  count in the program's memory is read and changed while the call is
+  prepared, on the memory's own Worker, so the program's own atomics on
+  it (`cas`) and the calls take turns.  A semacquire that has to wait
+  waits in the kernel (on its helper, for an rfork(RFMEM) proc); a
+  semrelease hands the waiters their turns in order before it adds the
+  rest to the count.
 - spawn(file, argv, fd, nfd, flag) (system call 54, `sysproc.c`): a
   program a proc of its own without fork - no copy of the caller's
   memory, no unwind or rewind.  As rfork(RFPROC|RFFDG|flag) and the
