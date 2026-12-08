@@ -132,6 +132,7 @@ jsread(Chan *c, void *a, long n, vlong)
 			error(Eintr);
 		platwait((long*)&ring.w, w, 100);
 	}
+	coherence();	/* w:n jälkeen: sivun kirjoittama data ei saa näkyä w:tä vanhempana (ARM64) */
 	len = ringbyte(ring.r) | ringbyte(ring.r+1)<<8 | ringbyte(ring.r+2)<<16 | (ulong)ringbyte(ring.r+3)<<24;
 	if(len > Maxmsg || len > w - ring.r - 4){	/* ei sivun: ei koskaan */
 		print("#j: bad message in the ring\n");

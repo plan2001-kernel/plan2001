@@ -37,8 +37,10 @@ mouseproc(void*)
 	for(;;){
 		while(mring.r == mring.w)
 			platwait((long*)&mring.w, mring.r, -1);
+		coherence();	/* w:n jälkeen: sivun kirjoittama data ei saa näkyä w:tä vanhempana (ARM64) */
 		e = mring.ev[mring.r & (nelem(mring.ev)-1)];
 		absmousetrack(e[0], e[1], e[2], e[3]);
+		coherence();	/* luettu ennen kuin sivu saa paikan takaisin */
 		mring.r++;
 	}
 }

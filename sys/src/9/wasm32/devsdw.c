@@ -300,6 +300,7 @@ sdwio(Disk *d, int op, long n, uvlong off)
 		}
 		platwait(&r[Rdone], r[Rdone], 1000);
 	}
+	coherence();	/* Rdonen jälkeen: Rresult ja luettu data eivät saa näkyä sitä vanhempina (ARM64) */
 	d->reqs++;
 	if(r[Rresult] < 0)
 		d->errs++;

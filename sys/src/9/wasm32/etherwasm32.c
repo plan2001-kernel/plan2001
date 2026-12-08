@@ -79,6 +79,7 @@ etherin(void *arg)
 			platwait((long*)&r->w, w, 1000);
 			continue;
 		}
+		coherence();	/* w:n jälkeen: sivun kirjoittama data ei saa näkyä w:tä vanhempana (ARM64) */
 		while(r->r != w){
 			n = ringbyte(r, r->r) | ringbyte(r, r->r+1)<<8;
 			if(n > w - r->r - 2){	/* not the page's: never */
