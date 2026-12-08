@@ -1,6 +1,7 @@
 #!/bin/rc
 # Use a fresh disposable service with no other attachments. Run each phase
-# in a separate 9pterm -c session, waiting for the previous one to exit.
+# as its own process (a separate 9pterm -c session, or tools/test/gefs-detach),
+# waiting for the previous one to exit so that its mounts are released.
 rfork ne
 if(! ~ $#* 2 || ! ~ $2 remove recreate verify){
 	echo 'usage: gefs-detach.rc /srv/disposable-gefs remove|recreate|verify' >[1=2]

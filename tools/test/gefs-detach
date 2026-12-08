@@ -1,0 +1,54 @@
+#!/usr/bin/env python3
+"""Check that GEFS changes survive the last client detach on a disposable AMD64 QEMU disk.
+
+Each phase of gefs-detach.rc runs as its own process with a private
+namespace, so its mounts are released when it exits.
+"""
+import argparse
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / 'tools/native-amd64'))
+import vm9
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--image', required=True, type=Path, help='AMD64 image with the GEFS under test')
+    parser.add_argument('--out', required=True, type=Path)
+    args = parser.parse_args()
+    out = args.out.resolve()
+    if ROOT in (out, *out.parents):
+        parser.error('--out must be outside the repository')
+    out.mkdir(parents=True, exist_ok=False)
+
+    boot = out / 'boot.img'
+    subprocess.check_call(['cp', '--reflink=auto', '--sparse=always', args.image, boot])
+    runpy.run_path(str(ROOT / 'tools/native-amd64/boottest'))['esp_ini'](boot, out)
+    script = Path(__file__).with_suffix('.rc').resolve()
+    transfer = vm9.tar_levylle(str(out / 'in.img'), [('gefs-detach.rc', str(script))])
+    disk = vm9.tyhja_levy(str(out / 'gefs.img'), 256 << 20)
+    vm = vm9.Kone([(str(boot), 'raw', False, 'hd'), (transfer, 'raw', False, 'hd'),
+                   (disk, 'raw', False, 'hd')], vm9.Ovmf.etsi(), str(out / 'guest.log'))
+    try:
+        vm.kaynnista()
+        vm9.kaynnista_9front(vm, 300)
+        vm.aja('mkdir -p /tmp/gefs && cd /tmp/gefs && tar xf /dev/sdE1/data')
+        vm.aja('gefs -r glenda -f /dev/sdE2/data && gefs -A -n gefsdetach -f /dev/sdE2/data', 120)
+        for phase in ('remove', 'recreate', 'verify'):
+            output, status = vm.aja(f'rc /tmp/gefs/gefs-detach.rc /srv/gefsdetach {phase}', 120,
+                                    sallittu_virhe=True)
+            print(f'GEFS {phase}: {status or "ok"}', output, sep='\n', end='', flush=True)
+            if status:
+                raise vm9.VirheVM(f'GEFS detach phase {phase} failed: {status}')
+    finally:
+        vm.sammuta()
+    print('GEFS-DETACH-PASS', flush=True)
+
+
+if __name__ == '__main__':
+    main()
