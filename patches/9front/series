@@ -6,6 +6,7 @@
 # patch				class		upstream status
 # general 9front fixes: local, to offer upstream with the owner's consent
 hjfs-auth.diff			fix		local; upstream candidate
+gefs-detach.diff		fix		local; upstream candidate
 arp-first-request.diff		fix		local; upstream candidate
 sdvirtio-scsi-lun.diff		fix		local; upstream candidate
 sdiahci-reset-drdy.diff		fix		local; upstream candidate

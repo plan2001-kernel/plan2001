@@ -20,6 +20,15 @@ hjfs-auth.diff	hjfs/auth.c: validuser measured a name as n - p, which is
 		arrays when the uid was above every one (the binary search ends
 		with i == n).  2026-10-02.
 
+gefs-detach.diff
+		gefs/fs.c: a mutable mount's root changes reach the snapshot
+		tree only when sync publishes them, but the mount left the list
+		sync walks when its last client detached, so changes made since
+		the last sync were lost and the next attach opened the older
+		snapshot (a removed directory reappeared).  The first change
+		after a sync now holds a reference to the mount until sync (or
+		a snapshot operation) has published its root.  #87.
+
 libc-9syscall-wasm32.diff
 		libc/9syscall/mkfile: wasm32 has no system call instruction;
 		its stubs are C, each a call of the platform's _trap with the
