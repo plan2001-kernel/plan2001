@@ -12,6 +12,11 @@ sys.path.insert(0, str(ROOT / 'tools/native-amd64'))
 import vm9
 
 
+def require(condition, message):
+    if not condition:
+        raise vm9.VirheVM(message)
+
+
 BUILD_RC = b'''rfork ne
 fn die {
 	echo 'AHCI kernel build:' $* >[1=2]
@@ -21,13 +26,23 @@ fn blob {
 	size=`{wc -c <sdiahci.c}
 	{echo -n 'blob '^$size; cat /tmp/ahci/nul sdiahci.c} | sha1sum
 }
+# chain: the series' sdiahci patches as triples (patch, blob before,
+# blob after), in order; apply those the image's source does not have yet
+*=`{cat /tmp/ahci/chain}
 cd /sys/src/9/pc64/shared || die 'AHCI source missing'
-before=`{blob}
-if(! ~ $before $1 $2)
-	die 'unexpected AHCI source blob' $before
-if(~ $before $1)
-	patch -p5 </tmp/ahci/status.diff || die 'patch failed'
-if(! ~ `{blob} $2)
+known=()
+for(i in `{seq 2 3 $#*})
+	known=($known $*($i))
+last=$*($#*)
+known=($known $last)
+if(! ~ `{blob} $known)
+	die 'unexpected AHCI source blob' `{blob}
+while(! ~ $#* 0){
+	if(~ `{blob} $2)
+		patch -p5 </tmp/ahci/$1 || die 'patch failed' $1
+	shift 3
+}
+if(! ~ `{blob} $last)
 	die 'patched AHCI source blob mismatch'
 cd ..
 mkdir -p pc64.bootfs && chmod 775 pc64.bootfs || die bootfs
@@ -51,10 +66,18 @@ def main():
     boottest = runpy.run_path(str(ROOT / 'tools/native-amd64/boottest'))
     boottest['esp_ini'](boot, out)
     upstream = runpy.run_path(str(ROOT / 'tools/upstream'))
-    patch = ROOT / 'patches/9front/sdiahci-bio-status.diff'
-    change, = upstream['lue_patch'](patch)
+    # sdiahci patches in series order: each continues from the previous one's blob
+    names = [line.split()[0] for line in (ROOT / 'patches/9front/series').read_text().splitlines()
+             if line.startswith('sdiahci-')]
+    chain = []
+    for name in names:
+        change, = upstream['lue_patch'](ROOT / 'patches/9front' / name)
+        require(not chain or chain[-1][2] == change.ennen, f'{name}: does not continue the sdiahci chain')
+        chain.append((name, change.ennen, change.jalkeen))
     transfer = vm9.tar_levylle(str(out / 'in.img'), [
-        ('status.diff', str(patch)), ('k.rc', BUILD_RC), ('nul', b'\0'),
+        *[(name, str(ROOT / 'patches/9front' / name)) for name, _, _ in chain],
+        ('chain', ' '.join(' '.join(step) for step in chain).encode() + b'\n'),
+        ('k.rc', BUILD_RC), ('nul', b'\0'),
     ])
     export = vm9.tyhja_levy(str(out / 'kernel.img'))
     vm = vm9.Kone([(str(boot), 'raw', False, 'hd'), (transfer, 'raw', False, 'hd'),
@@ -64,7 +87,7 @@ def main():
         vm.kaynnista()
         vm9.kaynnista_9front(vm, 300)
         vm.aja('mkdir -p /tmp/ahci && cd /tmp/ahci && tar xf /dev/sdE1/data')
-        vm.aja(f'rc /tmp/ahci/k.rc {change.ennen} {change.jalkeen}', 600)
+        vm.aja('rc /tmp/ahci/k.rc', 600)
     finally:
         vm.sammuta()
     if vm9.tar_levylta(export, out) != ['9pc64']:
@@ -72,7 +95,7 @@ def main():
     kernel = out / '9pc64'
     subprocess.check_call(['mcopy', '-o', '-i', f"{boot}@@{boottest['ESP_OFFSET']}",
                            kernel, '::/9pc64'])
-    print(f'Patched AHCI source blob {change.jalkeen}', file=sys.stderr)
+    print(f'Patched AHCI source blob {chain[-1][2]}', file=sys.stderr)
     print(f'Native 9pc64 SHA256 {vm9.sha256(kernel)}', file=sys.stderr)
     print(boot)
 
