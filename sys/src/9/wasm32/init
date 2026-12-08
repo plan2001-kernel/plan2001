@@ -28,17 +28,18 @@ if(test -e $d/data && ! test -e $d/fs && disk/edisk -p $d/data >$d/ctl >[2]/dev/
 if(~ $#bootargs 0 && ! ~ $#cdboot 0 && test -e /dev/sdW1/data)
 	bootargs=local!/dev/sdW1/data
 
-fn root {
+# rc:ssä ei ole returnia: runko aliprosessissa (sama nimiavaruus), exit 1 lopettaa sen
+fn root {@{
 	a=`{echo $bootargs | sed 's,^local!,,'}
 	if(! test -e $a(1)){
 		echo init: bootargs $bootargs: no $a(1)
-		return 1
+		exit 1
 	}
 	t=`{fstype $a(1)}
 	switch($t){
 	case ''
 		echo init: $a(1): no file system it knows
-		return 1
+		exit 1
 	case 9660
 		t=9660srv
 	case dos
@@ -46,17 +47,17 @@ fn root {
 	}
 	if(! test -x /bin/$t){
 		echo init: $a(1): $t, not in the boot file system
-		return 1
+		exit 1
 	}
 	# a name space of its own: the root, bound before / below, is not in the server's own (its
 	# halt would walk through itself: fshalt's threadexitsall opens /proc/n/note)
 	{rfork n; $t -s -f $a <[0=1] &} | echo 0 >/srv/boot
 	if(! mount /srv/boot /root){
 		echo init: $a(1): $t: the root does not mount
-		return 1
+		exit 1
 	}
 	test -x /root/$cputype/init
-}
+}}
 
 switch($bootargs){
 case local!*
