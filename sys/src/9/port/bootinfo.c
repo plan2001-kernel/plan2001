@@ -234,7 +234,7 @@ bootinfoinit(void)
 	 * what lies outside the blob, by the map: the root's image is memory
 	 * the loader took for it (LoaderData), not the blob; the framebuffer
 	 * is nothing the kernel would hand out.  Whether the ISA can reach
-	 * them is its own check (wasm32: bootearlymap, screen.c, devrootfs.c).
+	 * them is its own check.
 	 */
 	if(b->rdbase == 0 && b->rdlen != 0)
 		bootinfohalt();

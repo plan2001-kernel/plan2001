@@ -7,7 +7,7 @@
  * contract and the same on every ISA; docs/boot.md is its prose.  How
  * the blob's address is passed and what the CPU looks like at the jump is
  * each ISA's entry ABI: AMD64 RDI (the blob's physical address), ARM64
- * X0, wasm32 _start's argument (docs/boot.md), RISC-V a0.  Both sides include
+ * X0, RISC-V a0.  Both sides include
  * this file.  There is no fixed physical address anywhere in the contract:
  * the kernel reads its input where the loader says.
  *
@@ -48,7 +48,7 @@ enum {
 	BootArchAmd64	= 1,
 	BootArchArm64	= 2,
 	BootArchRiscv64	= 3,
-	BootArchWasm32	= 4,	/* the browser: the page is the firmware (docs/boot.md) */
+	BootArchWasm32	= 4,	/* reserved: append-only, the value is never reused */
 };
 
 /* BootMem.type: UEFI EFI_MEMORY_TYPE */
@@ -127,8 +127,7 @@ struct BootInfo {
 
 	/*
 	 * added at the end, still v1: an image the loader loaded beside the
-	 * blob for the kernel's root, whose format is the kernel's (wasm32:
-	 * #R's archive, devrootfs.c); rdbase physical, 0 if none.  The memory
+	 * blob for the kernel's root, whose format is the kernel's; rdbase physical, 0 if none.  The memory
 	 * map keeps it (LoaderData) and the kernel keeps it for good.
 	 */
 	u64int	rdbase;

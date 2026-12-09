@@ -1,8 +1,7 @@
 </$objtype/mkfile
 
 # etherws, the WebSockets' end on a server: accountd's /account
-# connections (README.md) from ../accounts; ethernetd, the browser
-# machines' network, is plan2001-wasm32's
+# connections (README.md) from ../accounts
 TARG=etherws
 OFILES=conn.$O
 LIB=/$objtype/lib/libwebauthn.a
