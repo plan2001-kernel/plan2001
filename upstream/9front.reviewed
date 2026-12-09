@@ -7,10 +7,10 @@
 URL=git://git.9front.org/plan9front/9front
 MIRROR=https://github.com/9front/9front.git
 BRANCH=front
-COMMIT=d7e009b7866219fa6b2302941b939759ef2c2b68
-TREE=33b83a455d3531053d7a3eecbae4603d2d193a5d
+COMMIT=6d6eaf5f508ed83557a932b1e1a28d7f74746f9c
+TREE=aeab33ba9019a7a03cd6cda920401e18965b747c
 # build.9front.org: build number (commits in COMMIT's history) and result
-BUILD=12175
+BUILD=12188
 BUILD_STATUS=pass
 # Bootstrap only: the 9front release whose amd64 binaries give the native
 # build VM its first compilers (tools/native-amd64), and whose
