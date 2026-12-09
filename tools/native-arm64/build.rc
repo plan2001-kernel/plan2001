@@ -1,6 +1,6 @@
 #!/bin/rc
-# Cross-build Plan2001's ARM64 from the locked 9front source
-# (upstream/9front.lock, tools/tree) with 7c/7a/7l built from that source
+# Cross-build Plan2001's ARM64 from this repository's tree
+# (tools/tree) with 7c/7a/7l built from that source
 # (tools/native-amd64/build: root.tar), in the build VM.  The bootstrap
 # ISO only gives native-rules.rc's dry run /arm; nothing built uses it.
 rfork ne
@@ -9,7 +9,7 @@ r=$p2/root
 fn die { echo 'arm64 build: '^$"* >[1=2]; exit $"* }
 9660srv >[2]/dev/null
 mount /srv/9660 /n/dist /dev/sdE1/data || die ISO
-test -f $r/sys/src/mkfile || die 'assembled tree missing'
+test -f $r/sys/src/mkfile || die 'tree missing'
 @{cd $r && tar xf $p2/root.tar amd64/bin amd64/lib} || die 'amd64 toolchain'
 test -x $r/amd64/bin/7c -a -x $r/amd64/bin/7l -a -x $r/amd64/bin/mk || die 'amd64 toolchain incomplete'
 bind -c $r/amd64 /amd64
@@ -19,7 +19,7 @@ bind -c $r/sys /sys
 bind -c $r/rc /rc
 bind /amd64/bin /bin
 bind -a /rc/bin /bin
-# tools/tree already verified and assembled these writable sources/headers.
+# tools/tree made these writable copies of the sources and headers.
 mkdir -p $r/arm64/lib $r/arm64/bin
 bind -c $r/arm64 /arm64
 objtype=arm64

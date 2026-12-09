@@ -1,5 +1,5 @@
 #!/bin/rc
-# Run in the native build VM after source assembly; these are dry runs.
+# Run in the native build VM on a copy of the tree; these are dry runs.
 rfork ne
 fn fail { echo 'native-rules: '^$"* >[1=2]; exit $"* }
 log=/tmp/native-rules.$pid

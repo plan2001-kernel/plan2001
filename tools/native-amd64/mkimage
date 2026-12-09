@@ -6,7 +6,7 @@ levy), joka käynnistyy ilman verkkoa:
     GPT: 1 ESP (FAT)   \\EFI\\BOOT\\BOOTX64.EFI (Plan2001-loader), 9pc64, plan9.ini
          2 Plan 9      nvram fscache fsworm other: cwfs64x ja jakelu
                        (allproto): käännetty juuri (tools/native-amd64/build:
-                       koottu puu, tools/distfiles ja käännös)
+                       puu, tools/distfiles ja käännös)
 
     tools/native-amd64/mkimage [--in HAK] [--out KUVA] [--size GiB, oletus 8]
                                [--disk sdE0] [--console 0]

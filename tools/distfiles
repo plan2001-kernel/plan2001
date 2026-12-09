@@ -1,6 +1,6 @@
 #!/bin/bash
 # What 9front's dist root has that is not one of its source's files at that
-# path, made from an assembled tree (tools/tree) as 9front's dist build
+# path, made from this repository's tree (tools/tree) as 9front's dist build
 # makes it: sys/lib/dist/mkfile's binds (cfg, mail/lib, lib/ndb,
 # adm/timezone and usr from sys/lib/dist), distproto's directories (git
 # keeps no empty ones: usr/glenda/bin/$objtype, mail/box/glenda ...) and

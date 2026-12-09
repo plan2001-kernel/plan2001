@@ -148,7 +148,7 @@ Cloud's graceful-shutdown timeout cuts the power.
 The serial live image uses upstream's `sys/src/9/arm64` QEMU
 board and native `7c`, `7a`, `7l`, `mk`, and `aux/aout2efi`. Linux needs
 QEMU for AMD64 (the cross-build VM) and AArch64 (the target), OVMF,
-AAVMF/EDK2 and mtools. The sources are the assembled tree (`tools/tree`) and
+AAVMF/EDK2 and mtools. The sources are this repository's tree (`tools/tree`) and
 the cross-compilers are those `tools/native-amd64/build` built from it
 (`root.tar`); `PLAN2001_BUILDVM` selects the same native build VM used
 by `tools/native-amd64/build` (default `~/.cache/plan2001/base.qcow2`).
@@ -167,8 +167,8 @@ relocated EFI image (docs/rpi4.md).
 For SMP, pass the same `--cpus N` (1–16) to `mkimage` and `boottest`;
 the test checks the guest CPU count before exercising storage and networking.
 `build` accepts `--out`, `--iso` and `--buildvm`; `--loader-only` rebuilds
-just `bootaa64.efi` for loader development. Native builds consume the
-verified `tools/tree` source assembly and build libc with the
+just `bootaa64.efi` for loader development. Native builds consume a
+copy of this repository's tree (`tools/tree`) and build libc with the
 architecture-aware syscall selector.
 
 The target command uses `virt,gic-version=3,highmem=off`, a Cortex-A72,
