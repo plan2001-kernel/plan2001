@@ -152,6 +152,8 @@ def bootiso():
         if sha256(p) != lukko["BOOT_ISO_SHA256"]:
             raise Virhe("%s: SHA256 ei ole 9front.reviewedin BOOT_ISO_SHA256" % p)
         return os.path.realpath(p)
+    # tyhjä välimuisti (esim. CI:n ensimmäinen ajo): hakemisto luodaan
+    os.makedirs(v, exist_ok=True)
     print("upstream: haetaan %s" % lukko["BOOT_URL"], file=sys.stderr)
     subprocess.run(["curl", "-fL", "-o", p + ".gz.part", lukko["BOOT_URL"]], check=True)
     if sha256(p + ".gz.part") != lukko["BOOT_ISO_GZ_SHA256"]:

@@ -1,9 +1,8 @@
-name: Core AMD64 build and boot
+name: Core build and boot
 on:
   pull_request:
     paths:
       - 'upstream/**'
-      - 'acme/**'
       - 'adm/**'
       - 'amd64/**'
       - 'arm64/**'
@@ -12,18 +11,25 @@ on:
       - 'sys/**'
       - 'tools/tree'
       - 'tools/upstream'
+      - 'tools/release'
+      - 'tools/native-arm64/**'
+      - 'tools/rpi4/**'
       - 'tools/distfiles'
       - 'tools/native-amd64/**'
       - '.github/workflows/core.yml'
   push:
     branches: [main]
   workflow_dispatch:
+  # viikoittainen 9front-katselmointi (tools/upstream review)
+  schedule:
+    - cron: '17 5 * * 1'
 permissions:
   contents: read
 jobs:
   amd64:
+    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     env:
       PLAN2001_CACHE: ${{ github.workspace }}/../plan2001-cache
       PLAN2001_TEST_IMAGE_URL: ${{ vars.PLAN2001_TEST_IMAGE_URL }}
@@ -50,7 +56,7 @@ jobs:
       - name: QEMU, OVMF and KVM
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf mtools zstd
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-system-arm qemu-efi-aarch64 qemu-utils ovmf mtools dosfstools zstd
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
@@ -61,15 +67,66 @@ jobs:
       - run: tools/native-amd64/build --out "$OUT"
       - name: 9pterm for the boot test
         run: tools/clients/drawterm/build.sh 9pterm
-      - name: Make a UEFI disk image and boot it in QEMU with OVMF
+      - name: Base and server set
+        run: tools/release check --out "$OUT"
+      - name: Make a UEFI disk image and boot it in QEMU with OVMF on virtio-scsi, as in production
         run: |
-          tools/native-amd64/mkimage --in "$OUT" --out "$OUT/t.img"
-          tools/native-amd64/boottest --image "$OUT/t.img"
+          tools/native-amd64/mkimage --in "$OUT" --out "$OUT/t.img" --disk sd00 --console 0
+          tools/native-amd64/boottest --image "$OUT/t.img" --disk sd00 --bus vscsi:s0:0:1
+      - name: ARM64 build, and boot in QEMU virt with AAVMF
+        env:
+          PLAN2001_NATIVE_OUT: ${{ env.OUT }}
+        run: |
+          tools/native-arm64/build --out "$OUT/arm64"
+          tools/native-arm64/mkimage --build "$OUT/arm64" --image "$OUT/arm64.img"
+          tools/native-arm64/boottest --build "$OUT/arm64" --image "$OUT/arm64.img"
+      - name: Raspberry Pi 4 kernels and SD image
+        env:
+          PLAN2001_NATIVE_OUT: ${{ env.OUT }}
+        run: tools/rpi4/build --out "$OUT/rpi4"
+      # upload-artifact ei hyväksy polkua, jossa on '..': lokit kopioidaan
+      # ensin $RUNNER_TEMPiin
+      - name: Collect logs
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs/arm64" "$RUNNER_TEMP/logs/rpi4"
+          cp "$OUT"/*.log "$RUNNER_TEMP/logs/" 2>/dev/null || true
+          cp "$OUT"/arm64/*.log "$RUNNER_TEMP/logs/arm64/" 2>/dev/null || true
+          cp "$OUT"/rpi4/*.log "$RUNNER_TEMP/logs/rpi4/" 2>/dev/null || true
       - name: Logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: core-amd64-${{ github.run_id }}
-          path: ${{ env.OUT }}/*.log
+          path: ${{ runner.temp }}/logs
           if-no-files-found: ignore
           retention-days: 7
+  upstream-review:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PLAN2001_CACHE: ${{ github.workspace }}/../plan2001-cache
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/cache@v4
+        with:
+          path: ${{ env.PLAN2001_CACHE }}
+          key: upstream-${{ hashFiles('upstream/9front.reviewed') }}
+          restore-keys: upstream-
+      - name: Review 9front front against Plan2001's tree
+        run: |
+          tools/upstream review | tee "$RUNNER_TEMP/review.txt"
+          {
+            echo '```'
+            head -4 "$RUNNER_TEMP/review.txt"
+            grep '^TURVA' "$RUNNER_TEMP/review.txt" || echo 'ei TURVA-committeja'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: upstream-review-${{ github.run_id }}
+          path: build/upstream-review
+          retention-days: 30

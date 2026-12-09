@@ -66,6 +66,9 @@ bind $w/tc/amd64 /amd64
 bind -c $w/include /sys/include
 bind -c $w/src /sys/src
 bind -c $w/arm64 /arm64
+# /lib tämän repon puusta kuten native-amd64- ja native-arm64-käännöksissä:
+# libc/ucd lukee /lib/ucd:n, jota bootstrap-9frontin /lib ei vastaa
+bind -b $p2/root/lib /lib
 
 echo '--- arm64-userland: objtype=arm64 mk install (/sys/src)'
 cd /sys/src || die src
