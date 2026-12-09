@@ -138,6 +138,15 @@ sdiahci-bio-status.diff
 		Retry SDretry and report other completion statuses as I/O
 		errors, including SDcheck on a failed read or write.
 
+sdiahci-online-timeout.diff
+		pc/sdiahci.c: iaonline waited with no limit while a drive
+		stayed in Dnew, Dreset or Dportreset, so a drive that never
+		became ready blocked the first stat or open of its unit
+		(bootrc's diskparts at boot) and every later access for ever.
+		It now gives up after Onlinewait (15 s, as waitready's
+		Doffline), and the unit is not online; while the drive stays
+		not ready, later calls return at once.  #63.
+
 kbdfs-cooked-input.diff
 		aux/kbdfs: ctlproc handed each cooked-mode rune to lineproc
 		with nbsend on the unbuffered cook channel.  After a newline
