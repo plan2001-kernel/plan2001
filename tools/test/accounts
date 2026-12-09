@@ -66,11 +66,10 @@ def lataa(nimi, polku):
     return m
 
 
-wasmapp = lataa("wasmapp", os.path.join(TAMA, "wasmapp"))   # Cdp
+devtools = lataa("cdp", os.path.join(TAMA, "cdp.py"))   # Cdp
 
 WSPORTTI = 8088     # vieraan etherws (accountd)
 WSPORTTI2 = 8089    # vieraan etherws (accountd2: rikkinäinen konsoli)
-WSPORTTI3 = 8090    # vieraan etherws /ether (aux/ethernetd: koneen ensimmäinen viesti on accountd-istunto)
 RP = "localhost"
 
 LAHTEET = [
@@ -84,7 +83,6 @@ LAHTEET = [
     ("sys/src/cmd/accounts/account.c", "/sys/src/cmd/accounts/account.c"),
     ("sys/src/cmd/accounts/asuser.c", "/sys/src/cmd/accounts/asuser.c"),
     ("sys/src/cmd/ethergw/mkfile", "/sys/src/cmd/ethergw/mkfile"),
-    ("sys/src/cmd/ethergw/ethernetd.c", "/sys/src/cmd/ethergw/ethernetd.c"),
     ("sys/src/cmd/ethergw/etherws.c", "/sys/src/cmd/ethergw/etherws.c"),
 ]
 
@@ -226,7 +224,7 @@ class Testi:
             p = os.path.join(self.tyo, "plan9.ini")
             open(p, "w").write(ini.rstrip("\n") + "\nconsole=0\n")
             subprocess.check_call(["mcopy", "-o", "-i", mt, p, "::/plan9.ini"], env=env)
-        self.v = cpuvieras.CpuVieras(juuri, self.tyo, self.loki, lisaportit=(WSPORTTI, WSPORTTI2, WSPORTTI3))
+        self.v = cpuvieras.CpuVieras(juuri, self.tyo, self.loki, lisaportit=(WSPORTTI, WSPORTTI2))
         self.v.vm.kaynnista()
         vm9.kaynnista_9front(self.v.vm, 300)
         t = self.v.provisioi()
@@ -273,15 +271,9 @@ class Testi:
             "e=(-A http://none.invalid -E http://none.invalid -C %s)" % self.origin,
             "aux/listen1 'tcp!*!%d' /bin/aux/etherws $e >>[2]/usr/glenda/listen.log &" % WSPORTTI,
             "aux/listen1 'tcp!*!%d' /bin/aux/etherws $e -a accountd2 >>[2]/usr/glenda/listen2.log &" % WSPORTTI2,
-            # ethernetd: koneen ensimmäinen viesti on sen accountd-istunto (session TOKEN);
-            # -x on pakollinen (vain kotihakemistot viedään)
-            "aux/ethernetd -l -v -a accountd -x '^/(|usr(|/.*))$' -g 10.0.2.2 0 >>[2]/usr/glenda/ethernetd.log &",
-            "for(i in `{seq 1 100}) if(! test -e /srv/ethernetd) sleep 0.1",
-            "aux/listen1 'tcp!*!%d' /bin/aux/etherws -E %s >>[2]/usr/glenda/listen3.log &"
-            % (WSPORTTI3, self.origin),
-            "for(p in %d %d %d) for(i in `{seq 1 100}) if(! grep -s '!'^$p^'$' /net/tcp/*/local >[2]/dev/null) sleep 0.1"
-            % (WSPORTTI, WSPORTTI2, WSPORTTI3),
-            "if(test -e /srv/accountd && test -e /srv/accountd2 && test -e /srv/ethernetd) echo P2ACC-VALMIS",
+            "for(p in %d %d) for(i in `{seq 1 100}) if(! grep -s '!'^$p^'$' /net/tcp/*/local >[2]/dev/null) sleep 0.1"
+            % (WSPORTTI, WSPORTTI2),
+            "if(test -e /srv/accountd && test -e /srv/accountd2) echo P2ACC-VALMIS",
             "if not echo P2ACC-VIRHE",
             "",
         ])
@@ -291,7 +283,7 @@ class Testi:
         # sarjakonsolin nimiavaruudessa: keyfs /mnt/keys
         self.v.vm.laheta("rc /usr/glenda/acc.rc\n")
         i, m = self.v.vm.odota_jokin([r"P2ACC-VALMIS", r"P2ACC-VIRHE"], 60)
-        self.tk.ok("vieras: accountd, accountd2, ethernetd ja etherws käynnissä", i == 0)
+        self.tk.ok("vieras: accountd, accountd2 ja etherws käynnissä", i == 0)
         if i != 0:
             t = self.aja("cd /usr/glenda && for(f in *.log) { echo == $f; tail -5 $f }")
             raise vm9.VirheVM("palvelut: %s" % t.stdout[-2000:])
@@ -704,71 +696,6 @@ class Testi:
         tk.ok("loki: ei istuntotokeneita", all(t not in loki for t in (self.ta, self.tb, self.tf)))
         tk.ok("loki: ei kutsukoodeja", all(k not in loki for k in (ka, kb, kc, kf, kv)))
 
-    def ethernetd(self):
-        """aux/ethernetd: koneen ensimmäinen viesti on accountd-istunto; rinnakkaiset tarkistukset."""
-        tk = self.tk
-
-        def kone(rivi, tulos=None):
-            w = WS(self.v.portit[WSPORTTI3], self.origin, "/ether")
-            try:
-                v = w.ask(rivi)
-            except (EOFError, OSError) as e:
-                v = "EOF %s" % e
-            finally:
-                w.close()
-            if tulos is not None:
-                tulos.append(v)
-            return v
-
-        self.odota("ethernetd: alicen istunto", kone("session " + self.ta), "ok")
-        self.odota("ethernetd: keksitty istunto", kone("session " + b64u(os.urandom(32))), "error no such session")
-        self.odota("ethernetd: väärä pyyntö", kone("login " + self.ta), "error bad request")
-        w = WS(self.v.portit[WSPORTTI3], "https://evil.example", "/ether")
-        tk.ok("ethernetd: /ether vain koneen alkuperältä", "403" in w.status, w.status)
-        w.close()
-
-        # saman tilin kaksi laitetta (puhelin ja toinen puhelin): kumpikin pysyy verkossa
-        a = WS(self.v.portit[WSPORTTI3], self.origin, "/ether")
-        b = WS(self.v.portit[WSPORTTI3], self.origin, "/ether")
-        try:
-            ra = a.ask("session " + self.ta)
-            rb = b.ask("session " + self.ta)
-            a.s.settimeout(3)
-            try:
-                tapahtui = "teksti: " + a.text()
-                elossa = False
-            except (socket.timeout, TimeoutError):
-                tapahtui = "aikaraja (yhteys auki)"
-                elossa = True
-            except (EOFError, OSError) as e:
-                tapahtui = "%s: %s" % (type(e).__name__, e)
-                elossa = False
-            loki = "" if elossa else self.aja("tail -6 /usr/glenda/ethernetd.log").stdout
-            tk.ok("ethernetd: saman tilin kaksi konetta verkossa yhtä aikaa",
-                  ra == "ok" and rb == "ok" and elossa, (ra, rb, tapahtui, loki))
-        finally:
-            a.close()
-            b.close()
-
-        # rinnakkaiset accountd-tarkistukset (conn.c: yhteyskohtainen /srv-tiedosto): kirjautunut
-        # kone pääsee verkkoon arvaajien keskellä, eikä /srv:hen jää accountd.PID.*-tiedostoja
-        keksityt, oikea = [], []
-        saikeet = [threading.Thread(target=kone, args=("session " + b64u(os.urandom(32)), keksityt))
-                   for i in range(8)]
-        saikeet.append(threading.Thread(target=kone, args=("session " + self.tb, oikea)))
-        for t in saikeet:
-            t.start()
-        for t in saikeet:
-            t.join(90)
-        tk.ok("ethernetd: bobin istunto rinnakkain arvaajien kanssa", oikea == ["ok"], oikea)
-        tk.ok("ethernetd: arvaajat torjuttu", len(keksityt) == 8 and
-              all(k.startswith("error no such session") for k in keksityt), keksityt)
-        time.sleep(2)
-        t = self.aja("ls /srv | grep -c '^accountd\\.' ; true")
-        tk.ok("ethernetd: ei jääneitä accountd-yhteyksien /srv-tiedostoja", t.stdout.strip() == "0", t.stdout)
-        t = self.aja("cat /usr/glenda/ethernetd.log")
-        tk.ok("ethernetd: lokissa ei istuntotokeneita", self.ta not in t.stdout and self.tb not in t.stdout)
-
     def asuser(self):
         tk = self.tk
         t = self.aja("auth/asuser cat /dev/user", stdin=(self.ta + "\n").encode(), aikaraja=60)
@@ -825,7 +752,7 @@ class Testi:
             t = json.loads(urllib.request.urlopen(urllib.request.Request(
                 "http://127.0.0.1:%d/json/new?%s" % (dt, urllib.parse.quote("about:blank", safe="")),
                 method="PUT")).read())
-            cdp = wasmapp.Cdp(t["webSocketDebuggerUrl"])
+            cdp = devtools.Cdp(t["webSocketDebuggerUrl"])
             cdp.call("Page.enable")
             cdp.call("Runtime.enable")
             cdp.call("Network.enable")
@@ -933,7 +860,6 @@ class Testi:
             self.kaanna()
             self.palvelut()
             self.protokolla()
-            self.ethernetd()
             self.asuser()
             for prf in (True, False):
                 self.selain(prf)

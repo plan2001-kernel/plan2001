@@ -76,8 +76,6 @@ for(f in init bin/rc bin/bind bin/mount bin/paqfs bin/auth/factotum bin/ip/ipcon
 	test -x /arm64/$f || die '/arm64/'^$f^' puuttuu'
 
 echo '--- ydin: /sys/src/9/bcm64 (pi3, pi4)'
-# The architecture-aware syscall selector keeps native kernels free of
-# the WASM32-only spawn entry while retaining the shared syscall numbers.
 cd /sys/src/9/bcm64 || die bcm64
 # pi4efi:n oliot on käännetty -DUEFI:llä: puhdas pöytä joka kerta
 for(c in pi4 pi3 pi4efi){

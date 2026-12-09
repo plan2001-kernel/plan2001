@@ -1,0 +1,74 @@
+name: Core AMD64 build and boot
+on:
+  pull_request:
+    paths:
+      - 'upstream/**'
+      - 'patches/9front/**'
+      - 'sys/**'
+      - 'rc/**'
+      - 'tools/tree'
+      - 'tools/upstream'
+      - 'tools/prune-tree'
+      - 'tools/distfiles'
+      - 'tools/native-amd64/**'
+      - '.github/workflows/core.yml'
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  amd64:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      PLAN2001_CACHE: ${{ github.workspace }}/../plan2001-cache
+      PLAN2001_TEST_IMAGE_URL: ${{ vars.PLAN2001_TEST_IMAGE_URL }}
+      PLAN2001_TEST_ARCHIVE_SHA256: ${{ vars.PLAN2001_TEST_ARCHIVE_SHA256 }}
+      PLAN2001_TEST_IMAGE_SHA256: ${{ vars.PLAN2001_TEST_IMAGE_SHA256 }}
+      PLAN2001_TEST_IMAGE_CACHE: ${{ github.workspace }}/../native-image-cache
+      PLAN2001_TEST_IMAGE_OUT: ${{ github.workspace }}/../build-vm.img
+      OUT: ${{ github.workspace }}/../native-amd64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Locked 9front and bootstrap ISO
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PLAN2001_CACHE }}
+          key: upstream-${{ hashFiles('upstream/9front.lock') }}
+          restore-keys: upstream-
+      - name: Verified build VM image
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PLAN2001_TEST_IMAGE_CACHE }}
+          key: amd64-test-image-${{ vars.PLAN2001_TEST_ARCHIVE_SHA256 }}
+      - name: QEMU, OVMF and KVM
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf mtools zstd
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Assemble the tree
+        run: tools/tree "$RUNNER_TEMP/tree"
+      - name: Build natively in the verified image's 9front
+        run: |
+          tools/upstream bootiso
+          echo "PLAN2001_BUILDVM=$(tools/native-amd64/ci-image)" >> "$GITHUB_ENV"
+      - run: tools/native-amd64/build --out "$OUT"
+      - name: 9pterm for the boot test
+        run: tools/clients/drawterm/build.sh 9pterm
+      - name: Make a UEFI disk image and boot it in QEMU with OVMF
+        run: |
+          tools/native-amd64/mkimage --in "$OUT" --out "$OUT/t.img"
+          tools/native-amd64/boottest --image "$OUT/t.img"
+      - name: Logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: core-amd64-${{ github.run_id }}
+          path: ${{ env.OUT }}/*.log
+          if-no-files-found: ignore
+          retention-days: 7

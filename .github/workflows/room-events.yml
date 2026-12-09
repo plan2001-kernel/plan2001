@@ -2,10 +2,7 @@ name: Room native event checks
 on:
   pull_request:
     paths:
-      - 'sys/src/cmd/jsio/**'
       - 'sys/src/cmd/ethergw/**'
-      - 'sys/src/9/wasm32/jsfs.js'
-      - 'tests/issue76-jsfs.test.mjs'
       - 'patches/9front/sdiahci-*.diff'
       - 'tools/test/ahci*'
       - 'tools/native-amd64/ci-image'
@@ -28,8 +25,6 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Check JSFS wait and disconnect
-        run: node --test tests/issue76-jsfs.test.mjs
       - name: Select focused PR checks
         id: paths
         if: github.event_name == 'pull_request'
@@ -47,7 +42,7 @@ jobs:
         env:
           AHCI: ${{ steps.paths.outputs.ahci }}
         run: |
-          if grep -E '(^patches/9front/|(^|/)cwfs/|^sys/src/9/)' /tmp/pr-changed | grep -v '^sys/src/9/wasm32/jsfs.js$'; then
+          if grep -E '(^patches/9front/|(^|/)cwfs/|^sys/src/9/)' /tmp/pr-changed; then
             if [ "$AHCI" != true ] || grep -Eqv '^(patches/9front/(sdiahci-[^/]+\.diff|README|series)|tools/test/ahci(-image|\.c)?|tools/native-amd64/ci-image|\.github/workflows/room-events\.yml)$' /tmp/pr-changed; then
               echo "Unexpected kernel or upstream patch change"
               exit 1

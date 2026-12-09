@@ -7,7 +7,7 @@ stops.  The patch is the only copy of a changed upstream file; this tree
 has new files only, and one at an upstream path stops the assembly.  To
 change a patched file, edit it in an assembled tree and make the patch
 anew against the locked file (tools/upstream assemble checks it).
-series gives each patch's class (fix, backport, wasm32, uefi,
+series gives each patch's class (fix, backport, uefi,
 integration) and upstream status; fixes are candidates to offer 9front
 with the owner's consent.  tools/upstream check shows what a newer 9front
 changes; tools/upstream update rebases the stack onto it (three-way: old
@@ -29,35 +29,6 @@ gefs-detach.diff
 		after a sync now holds a reference to the mount until sync (or
 		a snapshot operation) has published its root.  #87.
 
-libc-9syscall-wasm32.diff
-		libc/9syscall/mkfile: wasm32 has no system call instruction;
-		its stubs are C, each a call of the platform's _trap with the
-		call's number and its arguments in memory (3c's convention),
-		compiled by $CC.  The other machines' assembler as it was;
-		the recipe ends with the common rm, so a native machine's
-		build does not take the wasm32 test's status.  2026-10-04.
-
-libthread-wasm32.diff
-		libthread/mkfile: wasm32's machine part is its own -
-		wasm32/wasm32.c, main.c, sched.c (contexts, not longjmp) - in
-		place of $objtype.c, main.c and sched.c; the others as they
-		were.  2026-10-04.
-
-inst-bootsetup-9fat.diff
-		rc/bin/inst/bootsetup: the machine's other boot files,
-		/$cputype/9fat/*, onto the boot FAT with the kernel and
-		plan9.ini (wasm32: the kernel's boot file system and the page
-		that is its firmware; no other machine has the directory);
-		and not into plan9.ini what the firmware says each boot
-		(wasm32's *sdWn=, its disks' registers; init=, iso=).
-		Format FAT without a legacy boot sector and copy EFI loaders
-		from the current architecture directory.
-
-The libc and libthread ones are for building wasm32 with 9front's mkfiles, with this
-tree's libc/wasm32/mkfile and libmp's, libsec's empty wasm32/mkfiles.
-wasm32 is not in 9front's CPUS: mk installall builds the CPUS, and wasm32
-is built by objtype=wasm32 mk install where it is wanted.
-
 
 pc-memory-bootinfo.diff
 		pc/memory.c: optional architecture callback supplies the BootInfo
@@ -68,18 +39,10 @@ pc-screen-bootinfo.diff
 		pc/screen.c: accept the shared BootInfo WIDTHxHEIGHTxSTRIDExDEPTH
 		configuration as well as the stock WIDTHxHEIGHTxDEPTH form.
 
-riow-spawn.diff
-		riow.c: name its private window launcher spawnwindow, avoiding a
-		declaration collision with libc's process-spawn interface.
-
 arp-first-request.diff
 		arp.c: a fresh entry has not sent a request. Backdate its request
 		time by RETRANS_TIMER so early boot does not suppress the first
 		ARP request and discard the first queued packet on the next send.
-
-spawn-wasm32.diff
-		The rc spawn fast path is enabled only for objtype=wasm32. Native
-		rc continues to fork/exec with the native syscall interface.
 
 bcm64-uefi-bootinfo.diff
 		9/bcm64: the Raspberry Pi 4 kernel the Plan2001 EFI loader
@@ -96,16 +59,11 @@ bcm64-uefi-bootinfo.diff
 		KZERO's window above the image, which ../arm64/mmu.c's
 		kmapram() now leaves to the initial map.  2026-11-24.
 
-native-syscall-contract.diff
-		port/mksystab uses the same architecture selector as libc.
-		Shared bootargs is opt-in; board-local sources keep ownership.
-
-syscall-tab.diff
-		cmd/syscall/mkfile: tab.h from the same architecture selector
-		as libc and the kernel (libc/9syscall/syscalls), not from
-		sys.h's raw #define lines: mktab.awk took sys.h's #ifdef and
-		#endif around wasm32's SPAWN as calls, and syscall(1) did not
-		compile.  spawn is in wasm32's table only.  2026-11-24.
+port-bootargs-optin.diff
+		port/portmkfile: the shared BootInfo arguments (port/bootargs.c)
+		are opt-in through port/mkportlist; a board with its own
+		bootargs, or a rule importing another board's, does not also
+		match port/bootargs.c (tools/test/native-rules.rc).
 
 sdvirtio-scsi-lun.diff
 		pc/sdvirtio.c, port/sdvirtio10.c: virtio-scsi addressed unit
@@ -212,8 +170,7 @@ cwfs-fid-check.diff
 
 libwebauthn-mkfile.diff
 		sys/src/mkfile: libwebauthn among LIBS, the relying party's
-		WebAuthn checks (webauthn.h), used by auth/accountd (aux/ethernetd
-		no longer keeps passkeys: it asks accountd for sessions).
+		WebAuthn checks (webauthn.h), used by auth/accountd.
 		2026-11-25.
 
 rcpu-script-read.diff
@@ -226,13 +183,6 @@ rcpu-script-read.diff
 		Rversion and read -c took the client's Rversion: both waited
 		for ever.  The whole script is now read before it runs.
 		2026-11-26.
-
-touchscreen.diff
-		port/devmouse.c keeps platform.js's touch bits (Touchbit,
-		Menureq, Longreq, Touchstart) in /dev/mouse; rio/rio.c turns a
-		tap on the desktop into its persistent button 3 menu and a long
-		press into its button 2 menu, and strips the bits before a
-		window sees the event.  WASM32's mobile Rio.
 
 efi-loader.diff
 		boot/efi: Plan2001's UEFI loader - BootInfo v1 for the kernel

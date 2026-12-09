@@ -1,9 +1,9 @@
 </$objtype/mkfile
 
-# the wasm32 machines' network on a server (README.md): ethernetd,
-# its gateway, and etherws, the WebSockets' end for it; accountd's
-# connections from ../accounts
-TARG=ethernetd etherws
+# etherws, the WebSockets' end on a server: accountd's /account
+# connections (README.md) from ../accounts; ethernetd, the browser
+# machines' network, is plan2001-wasm32's
+TARG=etherws
 OFILES=conn.$O
 LIB=/$objtype/lib/libwebauthn.a
 BIN=/$objtype/bin/aux

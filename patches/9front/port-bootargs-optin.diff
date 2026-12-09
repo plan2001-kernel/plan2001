@@ -1,0 +1,12 @@
+diff --git a/sys/src/9/port/portmkfile b/sys/src/9/port/portmkfile
+index 48739b94635a7140b6353c99ce682f2041636a18..0570ad5ccaafd4a156edccb87d294265b546f801 100644
+--- a/sys/src/9/port/portmkfile
++++ b/sys/src/9/port/portmkfile
+@@ -1,4 +1,6 @@
+-PORTFILES=`{../port/mkfilelist ../port}
++# BootInfo configuration is opt-in. Boards with their own bootargs (or
++# a rule importing another board's) must not also match port/bootargs.c.
++PORTFILES=`{rc ../port/mkportlist}
+ ^($PORTFILES)\.$O:R:	../port/\1.c
+ 	$CC $CFLAGS -I. ../port/$stem1.c
+ 
