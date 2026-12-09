@@ -1,5 +1,5 @@
 /*
- *	This is a stripped down copy of port/devpnp.c,
+ *	This is a stripped down copy of 9front's port/devpnp.c (not in Plan2001),
  *	with the ISA PNP stripped out, only providing
  *	access to PCI configuration space.
  */

@@ -125,15 +125,10 @@ $AUDIO:				../port/audioif.h
 ether8003.$O ether8390.$O:	ether8390.h
 etheryuk.$O:			yukdump.h
 $VGA mouse.$O:			screen.h /sys/include/memdraw.h
-vgavesa.$O:			/amd64/include/ureg.h
 
 mp.$O:				mp.h apbootstrap.i
 apic.$O squidboy.$O:		mp.h
-archmp.$O archacpi.$O:		mp.h
-
-sd53c8xx.$O:			shared/sd53c8xx.i
-shared/sd53c8xx.i:		shared/sd53c8xx.n
-	aux/na $prereq >$target
+archacpi.$O:			mp.h
 
 etherm10g.$O:			shared/etherm10g2k.i shared/etherm10g4k.i
 shared/etherm10g%.i:		shared/etherm10g%.fw
@@ -150,7 +145,7 @@ sdvirtio10.$O:			../port/virtio10.h
 main.$O:			rebootcode.i
 bootarch.$O bootargs.$O bootinfo.$O bootfb.$O main.$O:	/sys/include/bootinfo.h
 
-devusb.$O usbuhci.$O usbohci.$O usbehci.$O usbehcipc.$O usbxhci.$O: ../port/usb.h
+devusb.$O usbehci.$O usbehcipc.$O usbxhci.$O: ../port/usb.h
 usbehci.$O usbehcipc.$O:	usbehci.h
 
 trap.$O main.$O:		/sys/include/tos.h
@@ -184,9 +179,6 @@ $O.apbootstrap:		apbootstrap.$O
 	$LD -l -R1 -s -o $target -T$APBOOTSTRAP $prereq
 apbootstrap.out:	$O.apbootstrap
 	dd -if $prereq(1) -of $target -bs 1 -iseek 40
-
-sd53c8xx.i:	sd53c8xx.n
-	aux/na $prereq > $target
 
 acid:V:
 	$CC -a -w main.c>acid

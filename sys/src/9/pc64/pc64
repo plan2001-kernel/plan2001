@@ -4,7 +4,7 @@ dev
 	cons
 	swap
 	arch
-	pnp		pci
+	pci		pci
 	env
 	pipe
 	proc
@@ -32,7 +32,7 @@ dev
 	aoe
 #	lpt
 
-	audio		dma
+	audio
 #	pccard
 #	i82365		cis
 	uart
@@ -48,11 +48,8 @@ link
 #	devi82365
 	cputemp		pci
 #	ether2000	ether8390
-	ether2114x	pci
 #	ether589	etherelnk3
-	ether79c970	pci
 #	ether8003	ether8390
-	ether8139	pci
 	ether8169	pci ethermii
 # should be obsoleted by igbe
 #	ether82543gc	pci
@@ -85,8 +82,6 @@ link
 	loopbackmedium
 	netdevmedium
 #	pcmciamodem
-	usbuhci		pci
-	usbohci		pci
 	usbehci		pci usbehcipc
 	usbxhcipci	pci usbxhci
 
@@ -100,12 +95,9 @@ misc
 	pci		pcipc
 	archgeneric	devkbd i8259 i8253
 	archacpi	mp apic squidboy ec hpet
-	archmp		mp apic squidboy
 	mtrr
 
 	sdaoe
-	sdide		pci sdscsi
-	sd53c8xx	pci sdscsi
 #	sdmylex		pci sdscsi
 	sdiahci		pci sdscsi led
 #	sdodin		pci sdscsi led
@@ -117,7 +109,6 @@ misc
 	sdram
 
 	uarti8250
-	uartisa
 	uartpci		pci
 
 	vgasoft		=cur swcursor
@@ -144,7 +135,6 @@ misc
 #	vgat2r4		+cur
 #	vgatvp3020	=cur
 #	vgatvp3026	=cur
-	vgavesa
 #	vgavmware	+cur
 
 	dtracysys
