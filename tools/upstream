@@ -10,6 +10,20 @@ tämä työkalu ei kirjoita siihen.
                                 tarkistettuna); tulostaa hakemiston
   tools/upstream bootiso        käännöskoneen bootstrap-ISO (BOOT_*) välimuistiin
                                 SHA256-tarkistettuna; tulostaa polun
+  tools/upstream review [REV]   vain luku: 9frontin commitit katselmoidun COMMITin
+                                ja REV:n (oletus BRANCHin kärki) välillä, kunkin
+                                muuttamat tiedostot ja niiden tila Plan2001:ssä
+                                (ennallaan, muutettu, poistettu), sekä jokaisesta
+                                Plan2001:n säilyttämästä tiedostosta kolmitie-
+                                yhdistämisen ehdotus (katselmoitu upstream,
+                                Plan2001, uusi upstream) hakemistoon
+                                build/upstream-review/REV/: raportti review.txt,
+                                ehdotukset merged/POLKU.  Tietoturvan kannalta
+                                kiireelliset polut merkitään TURVA.
+
+Otettu muutos yhdistetään Plan2001:n tiedostoon tavallisessa pull
+requestissa; ohitettu kirjataan syineen.  Molemmat luetellaan commit-
+viestissä, joka siirtää upstream/9front.reviewedin COMMITin ja TREEn.
 
 Välimuisti: $PLAN2001_CACHE/9front.git (oletus ~/.cache/plan2001).
 """
@@ -20,9 +34,21 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
 
 JUURI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LUKKO = os.path.join(JUURI, "upstream", "9front.reviewed")
+BUILDSIVU = "http://build.9front.org/"
+# 9frontin jaetut ydinlähteet ovat Plan2001:ssä kohteen alla
+SIIRROT = {"sys/src/9/pc/": "sys/src/9/pc64/shared/", "sys/src/9/bcm/": "sys/src/9/bcm64/shared/"}
+# Plan2001:n tiedostot, jotka on tehty 9frontin toisesta tiedostosta
+KOPIOT = {"386/include/ureg.h": "sys/include/realmode.h"}
+# tietoturvan kannalta kiireelliset polut: katselmoidaan ensin
+TURVA = ("sys/src/9/", "sys/src/libsec/", "sys/src/libauthsrv/", "sys/src/libauth/", "sys/src/cmd/auth/",
+         "sys/src/cmd/cwfs/", "sys/src/cmd/gefs/", "sys/src/cmd/tlssrv.c", "sys/src/cmd/tlsclient.c",
+         "sys/src/cmd/ip/", "sys/src/cmd/exportfs/", "sys/src/cmd/aux/listen.c", "rc/bin/rc-httpd/",
+         "rc/bin/rcpu", "sys/src/libc/", "sys/src/lib9p/")
 
 
 class Virhe(Exception):
@@ -139,11 +165,157 @@ def bootiso():
     return p
 
 
+# --- katselmointi (vain luku)
+
+def nayta(rev, polku):
+    r = git("cat-file", "blob", "%s:%s" % (rev, polku), cwd=valimuisti(), tarkista=False)
+    return r.stdout if r.returncode == 0 else None
+
+
+def plan2001_polku(polku):
+    """9frontin polku Plan2001:n puussa: siirretty jaettu lähde tai kopio."""
+    if polku in KOPIOT:
+        return KOPIOT[polku]
+    for alku, kohde in SIIRROT.items():
+        if polku.startswith(alku):
+            siirretty = kohde + polku[len(alku):]
+            if os.path.exists(os.path.join(JUURI, siirretty)):
+                return siirretty
+    return polku
+
+
+def plan2001(polku):
+    p = os.path.join(JUURI, polku)
+    if not os.path.isfile(p):
+        return None
+    with open(p, "rb") as f:
+        return f.read()
+
+
+def yhdista(oma, pohja, heidan):
+    with tempfile.TemporaryDirectory() as t:
+        nimet = []
+        for n, d in (("oma", oma), ("pohja", pohja), ("upstream", heidan)):
+            with open(os.path.join(t, n), "wb") as f:
+                f.write(d)
+            nimet.append(os.path.join(t, n))
+        r = subprocess.run(["git", "merge-file", "-p", "--diff3", "-L", "plan2001", "-L", "katselmoitu upstream",
+                            "-L", "uusi upstream"] + nimet, capture_output=True)
+    if r.returncode < 0 or r.returncode > 127:
+        raise Virhe("git merge-file: %s" % r.stderr.decode(errors="replace"))
+    return r.stdout, r.returncode
+
+
+def buildit():
+    """build.9front.org:n tulokset: {sha: (numero, pass|fail)}."""
+    try:
+        sivu = urllib.request.urlopen(BUILDSIVU, timeout=30).read().decode(errors="replace")
+    except OSError as e:
+        print("upstream: %s ei vastaa (%s)" % (BUILDSIVU, e), file=sys.stderr)
+        return {}
+    teksti = re.sub(r"<[^>]*>", " ", sivu)
+    return {m.group(2): (m.group(3), m.group(1))
+            for m in re.finditer(r"\[(pass|fail)\]\s+([0-9a-f]{40})\s+Build Logs\s+(\d+)", teksti)}
+
+
+def kuvaa(rev, b):
+    loki = git("log", "-1", "--format=%ci %s", rev, cwd=valimuisti()).stdout.decode().strip()
+    n = git("rev-list", "--count", rev, cwd=valimuisti()).stdout.decode().strip()
+    tila = b.get(rev)
+    return "%s build %s (%s) %s" % (rev[:12], n, ("build.9front.org: %s" % tila[1]) if tila else
+                                     "ei build.9front.org:n listalla", loki)
+
+
+def tiedoston_tila(vanha, uusi, polku, ulos):
+    """(merkintä, kuvaus) 9frontin polulle; kirjoittaa ehdotuksen ulos/merged/."""
+    a, c = nayta(vanha, polku), nayta(uusi, polku)
+    oma_polku = plan2001_polku(polku)
+    b = plan2001(oma_polku)
+    nimi = oma_polku if oma_polku == polku else "%s (Plan2001: %s)" % (polku, oma_polku)
+    if b is None:
+        if a is None:
+            return "uusi", "%s: uusi upstreamissa, ei Plan2001:ssä" % nimi
+        return "poistettu", "%s: poistettu Plan2001:stä" % nimi
+    if c is None:
+        return "upstream-poisti", "%s: upstream poisti, Plan2001:ssä on" % nimi
+    if b == c:
+        return "sama", "%s: Plan2001:ssä jo sama kuin uudessa upstreamissa" % nimi
+    if a is None:
+        return "törmäys", "%s: upstream lisäsi tiedoston, joka Plan2001:ssä on jo omana" % nimi
+    if a == b:
+        ehdotus, n, laji = c, 0, "ennallaan"
+    else:
+        ehdotus, n = yhdista(b, a, c)
+        laji = "muutettu"
+    kohde = os.path.join(ulos, "merged", oma_polku)
+    os.makedirs(os.path.dirname(kohde), exist_ok=True)
+    with open(kohde, "wb") as f:
+        f.write(ehdotus)
+    if laji == "ennallaan":
+        return laji, "%s: Plan2001:ssä ennallaan, uusi upstream sellaisenaan" % nimi
+    if n:
+        return "ristiriita", "%s: Plan2001 muuttanut, %d ristiriitaa yhdistämisessä" % (nimi, n)
+    return laji, "%s: Plan2001 muuttanut, yhdistyy puhtaasti" % nimi
+
+
+def review(rev=None):
+    lukko = lue_lukko()
+    lahde = hae(lukko, pakota=True)
+    if lahde:
+        print("upstream: haettu %s" % lahde, file=sys.stderr)
+    tarkista_commit(lukko)
+    vanha = lukko["COMMIT"]
+    rev = rev or "refs/heads/" + lukko["BRANCH"]
+    r = git("rev-parse", "--verify", rev + "^{commit}", cwd=valimuisti(), tarkista=False)
+    if r.returncode:
+        raise Virhe("%s ei ole commit upstreamissa" % rev)
+    uusi = r.stdout.decode().strip()
+    if git("merge-base", "--is-ancestor", vanha, uusi, cwd=valimuisti(), tarkista=False).returncode:
+        raise Virhe("%s ei ole katselmoidun %s jälkeläinen" % (uusi[:12], vanha[:12]))
+    ulos = os.path.join(JUURI, "build", "upstream-review", uusi[:12])
+    shutil.rmtree(ulos, ignore_errors=True)
+    os.makedirs(ulos)
+    b = buildit()
+    rivit = ["katselmoitu: " + kuvaa(vanha, b), "uusi:        " + kuvaa(uusi, b)]
+    if b and uusi in b and b[uusi][1] != "pass":
+        rivit.append("VAROITUS: uuden build ei ole onnistunut")
+    commitit = git("log", "--reverse", "--no-renames", "--format=@%H %cs %s", "--name-only",
+                   "%s..%s" % (vanha, uusi), cwd=valimuisti()).stdout.decode(errors="replace")
+    loki, tiedostot = [], {}
+    for rivi in commitit.splitlines():
+        if rivi.startswith("@"):
+            loki.append((rivi[1:], []))
+        elif rivi.strip():
+            loki[-1][1].append(rivi)
+            tiedostot[rivi] = None
+    for polku in sorted(tiedostot):
+        tiedostot[polku] = tiedoston_tila(vanha, uusi, polku, ulos)
+    laskut = {}
+    for laji, _ in tiedostot.values():
+        laskut[laji] = laskut.get(laji, 0) + 1
+    rivit.append("väli: %d committia, %d tiedostoa: %s" % (len(loki), len(tiedostot),
+                 ", ".join("%s %d" % (k, v) for k, v in sorted(laskut.items()))))
+    rivit.append("ehdotukset: %s" % os.path.join(ulos, "merged"))
+    for otsikko, polut in loki:
+        turva = any(p.startswith(TURVA) for p in polut if tiedostot[p][0] != "poistettu")
+        rivit.append("")
+        rivit.append(("TURVA " if turva else "") + otsikko[:12] + otsikko[40:])
+        for p in polut:
+            rivit.append("    %-15s %s" % (tiedostot[p][0], tiedostot[p][1]))
+    teksti = "\n".join(rivit) + "\n"
+    with open(os.path.join(ulos, "review.txt"), "w") as f:
+        f.write(teksti)
+    sys.stdout.write(teksti)
+    return 0
+
+
 def main(argv):
-    if len(argv) != 1 or argv[0] not in ("source", "bootiso"):
+    if not argv or argv[0] not in ("source", "bootiso", "review") or len(argv) > (2 if argv[0] == "review" else 1):
         print(__doc__.strip(), file=sys.stderr)
         return 2
     try:
+        if argv[0] == "review":
+            return review(*argv[1:2])
         print(source() if argv[0] == "source" else bootiso())
     except Virhe as e:
         print("upstream: %s" % e, file=sys.stderr)
