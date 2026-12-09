@@ -2091,17 +2091,74 @@ eachfile(char *sub, void (*fn)(char*, Attr*, void*), void *arg)
 	close(fd);
 }
 
+/*
+ * users: passkeyjen tilit luetaan kerran, ei jokaiselle tilille
+ * uudelleen (tilit × passkeyt tiedostolukua tiedostopalvelimelta)
+ */
+typedef struct Tililista Tililista;
+struct Tililista
+{
+	List	l;
+	char	**omistaja;	/* kunkin passkeyn tili */
+	int	n;
+	int	vajaa;	/* muisti loppui: lasketaan countcredsillä */
+};
+
+static void
+lisaaomistaja(char *h, Attr *a, void *arg)
+{
+	Tililista *t;
+	char **o, *v;
+
+	t = arg;
+	if(t->vajaa || !ishash(h) || (v = aval(a, "name")) == nil)
+		return;
+	if((o = realloc(t->omistaja, (t->n+1)*sizeof *o)) == nil){
+		t->vajaa = 1;
+		return;
+	}
+	t->omistaja = o;
+	if((o[t->n] = strdup(v)) == nil){
+		t->vajaa = 1;
+		return;
+	}
+	t->n++;
+}
+
 static void
 listuser(char *name, Attr *a, void *arg)
 {
-	List *l;
+	Tililista *t;
 	char *s;
+	int i, c;
 
-	l = arg;
-	s = smprint("%s\n%s %s %s %d", l->s, name, aval(a, "state") ? aval(a, "state") : "-",
-		aval(a, "created") ? aval(a, "created") : "0", countcreds(name));
-	free(l->s);
-	l->s = s;
+	t = arg;
+	if(t->vajaa)
+		c = countcreds(name);
+	else
+		for(c = i = 0; i < t->n; i++)
+			if(strcmp(t->omistaja[i], name) == 0)
+				c++;
+	s = smprint("%s\n%s %s %s %d", t->l.s, name, aval(a, "state") ? aval(a, "state") : "-",
+		aval(a, "created") ? aval(a, "created") : "0", c);
+	free(t->l.s);
+	t->l.s = s;
+}
+
+static char*
+listusers(void)
+{
+	Tililista t;
+	int i;
+
+	memset(&t, 0, sizeof t);
+	t.l.s = strdup("ok");
+	eachfile("creds", lisaaomistaja, &t);
+	eachfile("users", listuser, &t);
+	for(i = 0; i < t.n; i++)
+		free(t.omistaja[i]);
+	free(t.omistaja);
+	return t.l.s;
 }
 
 static void
@@ -2390,12 +2447,11 @@ adminreq(Conn *c, char **f, int nf)
 			free(s);
 		}
 	}else if(nf == 1 && strcmp(f[0], "users") == 0){
-		l.s = strdup("ok");
 		qlock(&statelk);
-		eachfile("users", listuser, &l);
+		s = listusers();
 		qunlock(&statelk);
-		reply(c, "%s", l.s);
-		free(l.s);
+		reply(c, "%s", s);
+		free(s);
 		return;
 	}else if(nf == 2 && strcmp(f[0], "creds") == 0){
 		qlock(&statelk);
