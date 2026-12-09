@@ -33,6 +33,14 @@ tuloksen on oltava täsmälleen se blob: ei fuzzia, ei siirtymiä.  Saman
 tiedoston patchit ketjuuntuvat series-järjestyksessä.
 
 Välimuisti: $PLAN2001_CACHE/9front.git (oletus ~/.cache/plan2001).
+
+Kerros: riippuva repo (esim. plan2001-wasm32) kokoaa omat patchinsa ja
+tiedostonsa tämän repon kootun puun päälle samalla koodilla:
+  PLAN2001_LAYER=JUURI   omat tiedostot ja patches/ tästä juuresta, ei karsintaa
+  PLAN2001_PATCHES=HAK   patch-hakemisto (oletus JUURI/patches/9front)
+  PLAN2001_OWN="sys/ rc/ ..."   omien tiedostojen juuret (oletus sys/ rc/)
+  PLAN2001_CLASSES="..."  sallitut patch-luokat (oletus tämän repon)
+Kerroksessa vain assemble on käytössä.
 """
 
 import hashlib
@@ -46,12 +54,15 @@ import urllib.request
 
 JUURI = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LUKKO = os.path.join(JUURI, "upstream", "9front.lock")
-PATCHIT = os.path.join(JUURI, "patches", "9front")
+# kerros: riippuvan repon juuri, jonka patchit ja tiedostot kootaan tämän puun päälle
+KERROS = os.environ.get("PLAN2001_LAYER")
+OMA_JUURI = os.path.abspath(KERROS) if KERROS else JUURI
+PATCHIT = os.environ.get("PLAN2001_PATCHES") or os.path.join(OMA_JUURI, "patches", "9front")
 SARJA = os.path.join(PATCHIT, "series")
 JOHDETUT = os.path.join(PATCHIT, "derived")
-LUOKAT = {"fix", "backport", "wasm32", "uefi", "integration"}
+LUOKAT = set(os.environ.get("PLAN2001_CLASSES", "fix backport uefi integration").split())
 # tämän puun uudet tiedostot: vain nämä juuret kootaan 9frontin päälle
-OMAT = ("sys/", "rc/", "wasm32/")
+OMAT = tuple(os.environ.get("PLAN2001_OWN", "sys/ rc/").split())
 BUILDSIVU = "http://build.9front.org/"
 # tools/prune-tree:n move_shared: tuetun kohteen tarvitsemat jaetut lähteet
 SIIRROT = {"sys/src/9/pc/": "sys/src/9/pc64/shared/", "sys/src/9/bcm/": "sys/src/9/bcm64/shared/"}
@@ -153,13 +164,11 @@ def bootiso():
     lukko = lue_lukko()
     nimi = lukko["BOOT_ISO"]
     v = os.path.dirname(valimuisti())
-    for p in (os.path.join(os.environ.get("PLAN9WASM32_CACHE", os.path.expanduser("~/.cache/plan9-wasm32")), nimi),
-              os.path.join(v, nimi)):
-        if os.path.exists(p):
-            if sha256(p) != lukko["BOOT_ISO_SHA256"]:
-                raise Virhe("%s: SHA256 ei ole lukon BOOT_ISO_SHA256" % p)
-            return os.path.realpath(p)
     p = os.path.join(v, nimi)
+    if os.path.exists(p):
+        if sha256(p) != lukko["BOOT_ISO_SHA256"]:
+            raise Virhe("%s: SHA256 ei ole lukon BOOT_ISO_SHA256" % p)
+        return os.path.realpath(p)
     print("upstream: haetaan %s" % lukko["BOOT_URL"], file=sys.stderr)
     subprocess.run(["curl", "-fL", "-o", p + ".gz.part", lukko["BOOT_URL"]], check=True)
     if sha256(p + ".gz.part") != lukko["BOOT_ISO_GZ_SHA256"]:
@@ -283,7 +292,7 @@ def kirjoita(polku, data, tila="100644"):
 
 
 def omat_tiedostot():
-    r = git("ls-files", "-z", "--", *OMAT, cwd=JUURI).stdout.decode()
+    r = git("ls-files", "-z", "--", *OMAT, cwd=OMA_JUURI).stdout.decode()
     return sorted(f for f in r.split("\0") if f)
 
 
@@ -319,7 +328,12 @@ def assemble(hak):
     for f in omat:
         kohde = os.path.join(hak, f)
         os.makedirs(os.path.dirname(kohde), exist_ok=True)
-        shutil.copy2(os.path.join(JUURI, f), kohde, follow_symlinks=False)
+        shutil.copy2(os.path.join(OMA_JUURI, f), kohde, follow_symlinks=False)
+    if KERROS:
+        # kerros kootaan jo karsitun puun päälle: karsinta ei koske sen tiedostoja
+        print("upstream: kerros %s: %s: %d patchia, %d muutettua tiedostoa, %d uutta tiedostoa" %
+              (OMA_JUURI, hak, len(lue_sarja()), len(muutetut), len(omat)), file=sys.stderr)
+        return
     subprocess.run([os.path.join(JUURI, "tools", "prune-tree"), hak], check=True)
     # karsinta saa siirtää jaetun tiedoston (SIIRROT) mutta ei poistaa tai muuttaa sitä
     kadonneet = []
@@ -481,8 +495,11 @@ def kuvaa(rev, b):
 
 
 def johdetut():
-    """patches/9front/derived: [(kopio, alkuperä)]; kopion on oltava tämän puun."""
+    """patches/9front/derived: [(kopio, alkuperä)]; kopion on oltava tämän puun.
+    Tiedosto on valinnainen."""
     pareja, omat = [], set(omat_tiedostot())
+    if not os.path.exists(JOHDETUT):
+        return pareja
     for n, rivi in enumerate(open(JOHDETUT), 1):
         rivi = rivi.split("#", 1)[0].split()
         if not rivi:
@@ -606,6 +623,9 @@ def update(rev=None, ratkaisut=None):
 def main(argv):
     if not argv or argv[0] not in ("source", "bootiso", "assemble", "refresh", "check", "update"):
         print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if KERROS and argv[0] != "assemble":
+        print("upstream: kerroksessa (PLAN2001_LAYER) vain assemble", file=sys.stderr)
         return 2
     try:
         if argv[0] == "source":

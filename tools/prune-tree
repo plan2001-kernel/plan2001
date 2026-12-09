@@ -206,7 +206,7 @@ def prune_postscript(root):
 
 
 def prune_syscall_stubs(path):
-    """Keep only the supported targets' system call stubs (wasm32 has its own)."""
+    """Keep only the supported targets' system call stubs."""
     data = path.read_text()
     start = data.index("\t\t{switch($objtype){\n") + len("\t\t{switch($objtype){\n")
     end = data.index("\t\t}} > $i.s\n", start)
@@ -461,7 +461,7 @@ def main(root):
 
     rootstub.write_text("".join(line for line in rootstub.read_text().splitlines(keepends=True)
                                 if stub_kept(line)))
-    for obj in ("amd64", "arm64", "wasm32"):
+    for obj in ("amd64", "arm64"):
         for part in ("include/ape", "lib/ape", "bin/ape", "bin/gs"):
             remove(root / obj / part)
         remove(root / obj / "bin/bitsy")
@@ -476,8 +476,7 @@ def main(root):
             remove(root / obj / "bin/audio" / program)
     for obj in ("386", "arm", "mips", "power", "power64", "sparc", "sparc64", "spim"):
         remove(root / "acme/bin" / obj)
-    for path in ("sys/src/boot/efi/ia32.s", "wasm32/include/ape"):
-        remove(root / path)
+    remove(root / "sys/src/boot/efi/ia32.s")
     bootplan9 = root / "rc/bin/inst/bootplan9"
     data = bootplan9.read_text()
     start = data.index("if(test -f /386/mbr){")
@@ -516,7 +515,7 @@ def main(root):
     replace(bcm64 / "io.h", "../bcm/io.h", "shared/io.h")
 
     for board in (src / "9").iterdir():
-        if board.is_dir() and board.name not in {"arm64", "bcm64", "boot", "ip", "pc64", "port", "wasm32"}:
+        if board.is_dir() and board.name not in {"arm64", "bcm64", "boot", "ip", "pc64", "port"}:
             remove(board)
     for boot in (src / "boot").iterdir():
         if boot.is_dir() and boot.name not in {"bcm", "efi"}:
@@ -599,13 +598,13 @@ def main(root):
     replace(src / "cmd/abaco/mkfile", "8c -aa", "$CC -aa")
 
     proto = src / "mkfile.proto"
-    replace(proto, "OS=056789qvt", "OS=367")
-    replace(proto, "CPUS=spim arm arm64 amd64 386 power power64 mips", "CPUS=amd64 arm64 wasm32")
-    replace(src / "cmd/cc/mkfile", "CURCC=6c 8c qc vc\nOTHERCC=1c 2c 5c 7c kc", "CURCC=6c 7c 3c\nOTHERCC=")
+    replace(proto, "OS=056789qvt", "OS=67")
+    replace(proto, "CPUS=spim arm arm64 amd64 386 power power64 mips", "CPUS=amd64 arm64")
+    replace(src / "cmd/cc/mkfile", "CURCC=6c 8c qc vc\nOTHERCC=1c 2c 5c 7c kc", "CURCC=6c 7c\nOTHERCC=")
     replace(src / "libc/mkfile", "OLDCPUS=68000 68020 sparc", "OLDCPUS=")
     replace(src / "libmp/mkfile", "for(objtype in 386)@{", "for(objtype in $CPUS)@{")
-    replace(src / "libmp/mkfile", "objtype=arm; mk; mk 5.test 5.bigtest\n\tobjtype=amd64; mk; mk 6.test 6.bigtest\n\tobjtype=386; mk; mk 8.test 8.bigtest", "objtype=amd64; mk; mk 6.test 6.bigtest\n\tobjtype=arm64; mk; mk 7.test 7.bigtest\n\tobjtype=wasm32; mk; mk 3.test 3.bigtest")
-    replace(src / "libmp/mkfile", "rm -f [568].* *.[568]", "rm -f [367].* *.[367]")
+    replace(src / "libmp/mkfile", "objtype=arm; mk; mk 5.test 5.bigtest\n\tobjtype=amd64; mk; mk 6.test 6.bigtest\n\tobjtype=386; mk; mk 8.test 8.bigtest", "objtype=amd64; mk; mk 6.test 6.bigtest\n\tobjtype=arm64; mk; mk 7.test 7.bigtest")
+    replace(src / "libmp/mkfile", "rm -f [568].* *.[568]", "rm -f [67].* *.[67]")
 
     mk = src / "mkfile"
     replace(mk, "SUBSYS=ape\\\n\t/acme\\\n", "SUBSYS=/acme\\\n")
@@ -614,7 +613,7 @@ def main(root):
     data = mk.read_text()
     start = data.index("ARCH=\\\n")
     end = data.index("\n\nall:V:", start)
-    mk.write_text(data[:start] + "ARCH=\\\n\tarm64\\\n\tbcm64\\\n\tpc64\\\n\twasm32\\\n" + data[end:])
+    mk.write_text(data[:start] + "ARCH=\\\n\tarm64\\\n\tbcm64\\\n\tpc64\\\n" + data[end:])
     mk = src / "boot/mkfile"
     data = mk.read_text()
     start = data.index("ARCH=\\\n")

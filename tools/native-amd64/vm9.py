@@ -419,10 +419,7 @@ def sha256(polku):
 def etsi_iso(annettu=None):
     """Bootstrap-ISO välimuistista; SHA256:n on täsmättävä lukkoon."""
     ISO_NIMI = lukko()["BOOT_ISO"]
-    ehdokkaat = [annettu] if annettu else [
-        os.path.join(os.environ.get("PLAN9WASM32_CACHE", os.path.expanduser("~/.cache/plan9-wasm32")), ISO_NIMI),
-        os.path.join(valimuisti(), ISO_NIMI),
-    ]
+    ehdokkaat = [annettu] if annettu else [os.path.join(valimuisti(), ISO_NIMI)]
     odotettu = release_sha()
     for p in ehdokkaat:
         if p and os.path.exists(p):
