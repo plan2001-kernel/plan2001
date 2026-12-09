@@ -118,6 +118,8 @@ if(! ~ $1 noimg){
 	mkdir -p $w/dist
 	dircp $p2/root/sys/lib/dist $w/dist || die 'dist-mkfile'
 	cd $w/dist
+	# glendan koti distprotosta: git ei säilytä tyhjiä hakemistoja
+	mkdir -p usr/glenda/bin/rc usr/glenda/bin/arm64 usr/glenda/tmp
 	objtype=arm64 mk plan2001.pi3.img >[2=1] || die 'levykuvan teko'
 	ls -l plan2001.pi3.img
 	dd -if plan2001.pi3.img -of /dev/sdE4/data -bs 1048576 >[2=1] || die 'levykuvan kirjoitus'
