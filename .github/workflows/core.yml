@@ -84,15 +84,21 @@ jobs:
         env:
           PLAN2001_NATIVE_OUT: ${{ env.OUT }}
         run: tools/rpi4/build --out "$OUT/rpi4"
+      # upload-artifact ei hyväksy polkua, jossa on '..': lokit kopioidaan
+      # ensin $RUNNER_TEMPiin
+      - name: Collect logs
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/logs/arm64" "$RUNNER_TEMP/logs/rpi4"
+          cp "$OUT"/*.log "$RUNNER_TEMP/logs/" 2>/dev/null || true
+          cp "$OUT"/arm64/*.log "$RUNNER_TEMP/logs/arm64/" 2>/dev/null || true
+          cp "$OUT"/rpi4/*.log "$RUNNER_TEMP/logs/rpi4/" 2>/dev/null || true
       - name: Logs
         if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: core-amd64-${{ github.run_id }}
-          path: |
-            ${{ env.OUT }}/*.log
-            ${{ env.OUT }}/arm64/*.log
-            ${{ env.OUT }}/rpi4/*.log
+          path: ${{ runner.temp }}/logs
           if-no-files-found: ignore
           retention-days: 7
   upstream-review:
