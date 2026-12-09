@@ -5,7 +5,7 @@ parts: the data, a BootInfo blob, the same for every ISA
 (`sys/include/bootinfo.h`, which loader and kernel both use), and the
 entry, the ISA's own: the UEFI loader (`sys/src/boot/efi`) passes the
 blob's address in a register (AMD64: `RDI` at `_efi64`,
-`pc64-uefi-bootinfo.diff`; ARM64: `X0`).  BootInfo v1 is the same for
+`sys/src/9/pc64/l.s`; ARM64: `X0`).  BootInfo v1 is the same for
 every ISA.
 
 The rule: **the loader says where things are; the kernel does not

@@ -7,9 +7,8 @@ isäntä vain valmistelee levyt ja lukee tulokset; isännän GCC:tä ei käytet�
 
     tools/rpi4/build [--out HAK] [--no-image]
 
-Lähteet: pinnattu 9front-11952-ISO (SHA256 tarkistetaan) ja tämän puun
-tiedostot sen päällä (tools/tree tarkistaa, että patchit ja overlay
-täsmäävät).  Pi4-laiteohjelmisto (start4cd.elf, fixup4cd.dat,
+Lähteet: pinnattu 9front-11952-ISO (SHA256 tarkistetaan) ja tämän repon
+puu sen päällä (tools/tree).  Pi4-laiteohjelmisto (start4cd.elf, fixup4cd.dat,
 bcm2711-rpi-4-b.dtb) on julkaisun /sys/src/boot/bcm, ei verkosta haettu.
 Käännöskone: PLAN2001_BUILDVM (oletus ~/.cache/plan2001/base.qcow2),
 kertakäyttöisen qcow2-kerroksen päällä ilman verkkoa.
@@ -44,7 +43,7 @@ ALKUKARTTA = 1 << 30	# l.s:n KZERO-ikkuna, BootInfon on oltava sen alla
 
 
 def jasenet(tyo):
-    """The locked source assembled (tools/tree) and the toolchain built from it."""
+    """This repository's tree (tools/tree) and the toolchain built from it."""
     tree = os.path.join(tyo, "source")
     subprocess.check_call([os.path.join(vm9.JUURI, "tools", "tree"), tree])
     # 9frontin dist-juuren hakemistot ja tiedostot, joihin dist-mkfile sitoo
@@ -53,11 +52,6 @@ def jasenet(tyo):
             ("native-rules.rc", os.path.join(vm9.JUURI, "tools/test/native-rules.rc")),
             ("root", tree),
             ("root.tar", os.path.join(os.environ.get("PLAN2001_NATIVE_OUT", vm9.oletus_ulos()), "root.tar"))]
-
-
-def tarkista_puu():
-    """tools/tree: patchit ja overlay täsmäävät pinnattuun julkaisuun."""
-    subprocess.check_call([os.path.join(vm9.JUURI, "tools", "tree")], stdout=subprocess.DEVNULL)
 
 
 def tarkista_ydin(polku):
@@ -124,7 +118,6 @@ def main():
     ap.add_argument("--no-image", action="store_true", help="vain ytimet ja userland, ei levykuvaa")
     a = ap.parse_args()
 
-    tarkista_puu()
     iso = vm9.etsi_iso(a.iso)
     pohja = vm9.etsi_buildvm(a.buildvm)
     os.makedirs(a.out, exist_ok=True)

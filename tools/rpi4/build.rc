@@ -1,10 +1,10 @@
 #!/bin/rc
 # Raspberry Pi 4 (bcm64) -käännös käännöskoneessa (tools/rpi4/build).
-# 9frontin oma työkaluketju: mk, 7c, 7a, 7l (objtype=arm64), lukitusta
-# lähteestä käännettynä (tools/native-amd64/build: root.tar).
+# 9frontin oma työkaluketju: mk, 7c, 7a, 7l (objtype=arm64), tämän
+# repon puusta käännettynä (tools/native-amd64/build: root.tar).
 #
 # Levyt (AHCI, katso ../native-amd64/vm9.py):
-#	sdE1	bootstrap-ISO (upstream/9front.lockin BOOT_ISO): Pi:n
+#	sdE1	bootstrap-ISO (upstream/9front.reviewedin BOOT_ISO): Pi:n
 #		laiteohjelmisto (/sys/src/boot/bcm), jonka 9frontin mkfile
 #		hakisi raspberrypi/firmwaren liikkuvasta masterista, ja
 #		9frontin hakemistojen malli (ei tiedostoja)
@@ -28,25 +28,24 @@ fn die {
 mount /srv/9660 /n/dist /dev/sdE1/data || die 'ISO ei liity'
 test -r /n/dist/sys/src/boot/bcm/start4cd.elf || die 'ISO:lla ei ole Pi4-laiteohjelmistoa'
 
-# Lähdepuu = tools/tree:n rakentama pinnattu julkaisu, patchit ja overlay.
+# Lähdepuu = tämän repon puu (tools/tree).
 # Kirjoitettavat kopiot: oliot ja arm64-kirjastot syntyvät niihin.
 rm -rf $w
-mkdir -p $w/src $w/include $w/arm64 $w/acme $w/rc
+mkdir -p $w/src $w/include $w/arm64 $w/rc
 # kuten julkaisussa (d775): mkdir perii /tmp:n rajatut oikeudet, ja
 # ytimen bootfs (disk/mkfs ilman tilaa) ottaa ne lähteestä.  $p2 on
 # tools/rpi4/buildissa luotu d775:nä, joten sen alta kopioitu puu, siinä
 # käännetyt ohjelmat ja bootfs saavat julkaisun oikeudet.
-chmod 775 $w/src $w/include $w/arm64 $w/acme $w/rc
-dircp $p2/root/sys/src $w/src || die 'assembled sys/src copy'
-dircp $p2/root/sys/include $w/include || die 'assembled sys/include copy'
+chmod 775 $w/src $w/include $w/arm64 $w/rc
+dircp $p2/root/sys/src $w/src || die 'sys/src copy'
+dircp $p2/root/sys/include $w/include || die 'sys/include copy'
 dircp $p2/root/arm64 $w/arm64 || die 'arm64 kopio'
-dircp $p2/root/acme $w/acme || die 'acme kopio'
 dircp $p2/root/rc $w/rc || die 'rc kopio'
 # /arm64/bin:n, /arm64/lib:n ja /rc/bin:n hakemistot kuten 9frontissa (git ei
 # säilytä tyhjiä hakemistoja, mk install ei tee niitä)
-mkdir -p $w/arm64/bin $w/arm64/lib $w/acme/bin/arm64
+mkdir -p $w/arm64/bin $w/arm64/lib
 for(d in `{walk -d /n/dist/amd64/bin | sed 's|^/n/dist/amd64/bin/?||'})
-	if(! ~ $d '')
+	if(! ~ $d '' games games/*)
 		mkdir -p $w/arm64/bin/$d
 for(d in `{walk -d /n/dist/rc/bin | sed 's|^/n/dist/rc/bin/?||'})
 	if(! ~ $d '')
@@ -61,13 +60,12 @@ mkdir -p $w/tc/amd64/include
 dircp $p2/root/amd64/include $w/tc/amd64/include || die 'amd64-otsakkeet'
 cp $p2/root/amd64/mkfile $w/tc/amd64/mkfile || die 'amd64/mkfile'
 
-# isännän (amd64) työkalut lukitusta lähteestä, kohteen tiedostot kopioista
+# isännän (amd64) työkalut tämän repon puusta, kohteen tiedostot kopioista
 bind -b $w/tc/amd64/bin /bin
 bind $w/tc/amd64 /amd64
 bind -c $w/include /sys/include
 bind -c $w/src /sys/src
 bind -c $w/arm64 /arm64
-bind -c $w/acme /acme
 
 echo '--- arm64-userland: objtype=arm64 mk install (/sys/src)'
 cd /sys/src || die src
@@ -107,15 +105,14 @@ du -s /arm64/bin >du.txt
 
 if(! ~ $1 noimg){
 	echo '--- levykuva: /sys/lib/dist/mkfile %.pi3.img (pi3 + pi4)'
-	# /n/src9 = jakelun juuri, jonka arm64-binäärit, acme, rc ja
+	# /n/src9 = jakelun juuri, jonka arm64-binäärit, rc ja
 	# lähteet tulevat tästä käännöksestä (vrt. 9frontin julkaisuprosessi)
 	bind $p2/root /n/src9
 	bind $w/arm64 /n/src9/arm64
-	bind $w/acme /n/src9/acme
 	bind $w/rc /n/src9/rc
-	# jakelun /sys/src ilman olioita: julkaisu + overlay
+	# jakelun /sys/src ilman olioita: tämän repon puu
 	mkdir -p $w/distsrc
-	dircp $w/src $w/distsrc || die 'assembled distribution sources'
+	dircp $w/src $w/distsrc || die 'distribution sources'
 	bind $w/distsrc /n/src9/sys/src
 	bind $w/include /n/src9/sys/include
 	mkdir -p $w/dist

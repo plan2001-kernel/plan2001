@@ -1,23 +1,23 @@
 #!/bin/rc
 # Plan2001 AMD64 9frontin omalla työkaluketjulla (mk, 6c, 6a, 6l,
-# aux/aout2efi) bootstrap-koneessa (tools/native-amd64/build): lukitun
-# lähteen (upstream/9front.lock, tools/tree) koko /sys/src - kirjastot,
-# ohjelmat, acme - sekä ydin, UEFI-loader ja man-indeksit.
+# aux/aout2efi) bootstrap-koneessa (tools/native-amd64/build): tämän
+# repon puun (tools/tree) koko /sys/src - kirjastot,
+# ohjelmat - sekä ydin, UEFI-loader ja man-indeksit.
 #
 # Levyt (AHCI, katso vm9.py):
-#	sdE1	bootstrap-ISO (lukon BOOT_ISO): vain vaiheen 1 kääntäjät ja
+#	sdE1	bootstrap-ISO (upstream/9front.reviewedin BOOT_ISO): vain vaiheen 1 kääntäjät ja
 #		työkalut, ei mitään toimitettavaa
-#	sdE2	sisään: tämä skripti ja koottu puu (root) tar-muodossa,
+#	sdE2	sisään: tämä skripti ja puu (root) tar-muodossa,
 #		purettu hakemistoon /tmp/p2 ennen tätä
 #	sdE3	ulos: root.tar (käännetty juuri: puu, /amd64/bin, /amd64/lib,
-#		/acme/bin/amd64, asennetut rc-skriptit, man-indeksit),
+#		asennetut rc-skriptit, man-indeksit),
 #		9pc64, bootx64.efi (ja bootaa64.efi), rc, kbdfs, libc.a,
 #		entry.txt tar-muodossa
 #
 # Vaihe 1 kääntää koko lähteen bootstrap-työkaluilla uuteen /amd64:ään.
 # Vaihe 2 on 9frontin oma release (sys/src/mkfile): nuke, kirjastot pois,
 # mk install vaiheen 1 työkaluilla ja kääntäjillä.  Toimitettava on siis
-# lukitun lähteen kääntäjien kääntämää lukittua lähdettä.
+# puun omien kääntäjien kääntämää puuta.
 #
 # Käyttö: rc build.rc [aa64]
 rfork ne
@@ -36,23 +36,22 @@ fn vaihe {
 9660srv >[2]/dev/null
 mount /srv/9660 /n/boot /dev/sdE1/data || die 'bootstrap-ISO ei liity'
 test -x /n/boot/amd64/bin/6c || die 'bootstrap-ISO:lla ei ole 6c:tä'
-test -f $root/sys/src/mkfile || die 'koottu puu puuttuu'
+test -f $root/sys/src/mkfile || die 'puu puuttuu'
 
 # uusi /amd64: include ja mkfile lähteestä, bin ja lib käännöksestä;
 # /amd64/bin:n ja /rc/bin:n alihakemistot kuten 9frontissa (git ei
 # säilytä tyhjiä hakemistoja, mk install ei tee niitä)
-mkdir -p $root/amd64/bin $root/amd64/lib $root/acme/bin/amd64
+mkdir -p $root/amd64/bin $root/amd64/lib
 for(t in amd64/bin rc/bin)
 	for(d in `{walk -d /n/boot/$t | sed 's|^/n/boot/'^$t^'/?||'})
-		if(! ~ $d '')
+		if(! ~ $d '' games games/*)
 			mkdir -p $root/$t/$d
-for(d in $root/amd64 $root/amd64/bin $root/amd64/lib $root/acme/bin/amd64)
+for(d in $root/amd64 $root/amd64/bin $root/amd64/lib)
 	chmod 775 $d
 
 objtype=amd64
 cputype=amd64
 bind -c $root/amd64 /amd64
-bind -c $root/acme /acme
 bind -c $root/sys /sys
 bind -bc $root/lib /lib
 # vaihe 1: bootstrap-julkaisun työkalut, ei käännöskoneen omia

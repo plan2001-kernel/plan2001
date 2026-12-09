@@ -29,7 +29,7 @@ Plan2001's UEFI boot, which remains the native boot policy (README).
     tools/rpi4/stock            # 9front-11952.pi3.img, SHA256-checked
     tools/rpi4/bootinfotest     # 9pi4efi's BootInfo entry in QEMU raspi4b
 
-`tools/rpi4/build` assembles the locked 9front revision with `tools/tree`
+`tools/rpi4/build` copies this repository's tree with `tools/tree`
 and transfers it, with the amd64 toolchain `tools/native-amd64/build`
 built from it (`root.tar`), to the build VM of `tools/native-amd64`
 (`PLAN2001_BUILDVM`, default `~/.cache/plan2001/base.qcow2`) with no
@@ -168,7 +168,7 @@ EEPROM is not changed.
 ### The UEFI kernel `9pi4efi`
 
 `CONF=pi4efi` is the `pi4` configuration built with `-DUEFI`
-(`sys/src/9/bcm64/uefi.c`, `patches/9front/bcm64-uefi-bootinfo.diff`).
+(`sys/src/9/bcm64/uefi.c` and its hooks in `sys/src/9/bcm64`).
 The stock `9pi4` stays the firmware-boot kernel; neither takes the
 other's entry.
 

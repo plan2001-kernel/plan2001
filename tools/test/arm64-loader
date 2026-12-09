@@ -18,10 +18,8 @@ import subprocess
 import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-# the loader's source as the build has it: the assembled tree (efi-loader.diff)
-TREE = tempfile.TemporaryDirectory(prefix='arm64-loader-tree-')
-subprocess.run([str(ROOT / 'tools/tree'), TREE.name], check=True, stdout=subprocess.DEVNULL)
-EFI = pathlib.Path(TREE.name) / 'sys/src/boot/efi'
+# the loader's source as the build has it
+EFI = ROOT / 'sys/src/boot/efi'
 
 def body(name):
     return '\n'.join(l for l in (EFI / name).read_text().splitlines() if not l.startswith('#include'))

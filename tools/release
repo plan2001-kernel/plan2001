@@ -1,5 +1,6 @@
 #!/bin/bash
-# 9front's source this tree builds from: upstream/9front.lock's COMMIT,
-# unpacked once into build/upstream (tools/upstream source).  Prints its
+# 9front's source this tree was last reviewed against:
+# upstream/9front.reviewed's COMMIT, unpacked once into build/upstream
+# (tools/upstream source).  Prints its
 # directory.
 exec "$(cd "$(dirname "$0")" && pwd)/upstream" source

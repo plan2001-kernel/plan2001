@@ -397,7 +397,7 @@ def oletus_ulos():
 
 def lukko():
     arvot = {}
-    for rivi in open(os.path.join(JUURI, "upstream", "9front.lock")):
+    for rivi in open(os.path.join(JUURI, "upstream", "9front.reviewed")):
         k, _, v = rivi.strip().partition("=")
         if v and not k.startswith("#"):
             arvot[k] = v
@@ -515,7 +515,7 @@ def aout_entry(polku):
 
 
 def puu_jasenet(tyohak, jaettu=JUURI, dist=False):
-    """Koko koottu puu (tools/tree) käännöskoneen juureksi: root/...;
+    """Tämän repon koko puu (tools/tree) käännöskoneen juureksi: root/...;
     dist: myös 9frontin dist-juuren tiedostot (tools/distfiles)."""
     source_jasenet(tyohak, jaettu)
     puu = os.path.join(tyohak, "source")
@@ -525,7 +525,7 @@ def puu_jasenet(tyohak, jaettu=JUURI, dist=False):
 
 
 def source_jasenet(tyohak, jaettu=JUURI):
-    """Build from the same verified patch/overlay assembly as tools/tree."""
+    """Build from a writable copy of this repository's tree (tools/tree)."""
     tree = os.path.join(tyohak, "source")
     subprocess.check_call([os.path.join(JUURI, "tools/tree"), tree])
     if os.path.realpath(jaettu) != os.path.realpath(JUURI):

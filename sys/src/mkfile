@@ -1,0 +1,90 @@
+</$objtype/mkfile
+
+LIBS=\
+	lib9p\
+	libString\
+	libaml\
+	libauth\
+	libauthsrv\
+	libavl\
+	libbin\
+	libbio\
+	libc\
+	libdisk\
+	libdraw\
+	libflate\
+	libfis\
+	libgeometry\
+	libhtml\
+	libhttpd\
+	libip\
+	liblex\
+	libjson\
+	libmach\
+	libmemdraw\
+	libmemlayer\
+	libmp\
+	libndb\
+	libplumb\
+	libregexp\
+	libsat\
+	libsec\
+	libstdio\
+	libsunrpc\
+	libthread\
+	libventi\
+	libdtracy\
+	libwebauthn\
+
+
+CMDS=cmd
+
+none:VQ:
+	echo mk all, install, clean, nuke, release, kernels, or libs
+
+all install clean nuke test:VQ:
+	date
+	for (i in $LIBS $CMDS) @{
+		cd $i
+		mk $target
+	}
+	date
+
+installall:V:
+	echo "installall not supported"
+
+release:V:
+	mk nuke
+	rm -f /$objtype/lib/*.a
+	mk install
+	mk clean
+
+kernels:V:
+	for (i in 9 boot) @{
+		cd $i
+		mk clean
+		mk install
+		mk clean
+	}
+
+libs:V:
+	date
+	for (i in $LIBS) @{
+		cd $i
+		mk clean
+		mk install
+		mk clean
+	}
+	date
+
+cleanlibs:V:
+	for (i in $LIBS) @{
+		cd $i
+		mk clean
+	}
+
+updatelibs:V:
+	for (i in $LIBS) @{
+		cd $i
+		mk update
+	}

@@ -12,38 +12,15 @@ sys.path.insert(0, str(ROOT / 'tools/native-amd64'))
 import vm9
 
 
-def require(condition, message):
-    if not condition:
-        raise vm9.VirheVM(message)
-
-
 BUILD_RC = b'''rfork ne
 fn die {
 	echo 'AHCI kernel build:' $* >[1=2]
 	exit 'AHCI kernel build failed'
 }
-fn blob {
-	size=`{wc -c <sdiahci.c}
-	{echo -n 'blob '^$size; cat /tmp/ahci/nul sdiahci.c} | sha1sum
-}
-# chain: the series' sdiahci patches as triples (patch, blob before,
-# blob after), in order; apply those the image's source does not have yet
-*=`{cat /tmp/ahci/chain}
+# this repository's AHCI driver over the image's
 cd /sys/src/9/pc64/shared || die 'AHCI source missing'
-known=()
-for(i in `{seq 2 3 $#*})
-	known=($known $*($i))
-last=$*($#*)
-known=($known $last)
-if(! ~ `{blob} $known)
-	die 'unexpected AHCI source blob' `{blob}
-while(! ~ $#* 0){
-	if(~ `{blob} $2)
-		patch -p5 </tmp/ahci/$1 || die 'patch failed' $1
-	shift 3
-}
-if(! ~ `{blob} $last)
-	die 'patched AHCI source blob mismatch'
+cp /tmp/ahci/sdiahci.c sdiahci.c || die 'AHCI source copy'
+cmp /tmp/ahci/sdiahci.c sdiahci.c || die 'AHCI source mismatch'
 cd ..
 mkdir -p pc64.bootfs && chmod 775 pc64.bootfs || die bootfs
 mk 'CONF=pc64' || die 'native mk'
@@ -65,19 +42,9 @@ def main():
     subprocess.check_call(['cp', '--reflink=auto', '--sparse=always', args.image, boot])
     boottest = runpy.run_path(str(ROOT / 'tools/native-amd64/boottest'))
     boottest['esp_ini'](boot, out)
-    upstream = runpy.run_path(str(ROOT / 'tools/upstream'))
-    # sdiahci patches in series order: each continues from the previous one's blob
-    names = [line.split()[0] for line in (ROOT / 'patches/9front/series').read_text().splitlines()
-             if line.startswith('sdiahci-')]
-    chain = []
-    for name in names:
-        change, = upstream['lue_patch'](ROOT / 'patches/9front' / name)
-        require(not chain or chain[-1][2] == change.ennen, f'{name}: does not continue the sdiahci chain')
-        chain.append((name, change.ennen, change.jalkeen))
+    source = ROOT / 'sys/src/9/pc64/shared/sdiahci.c'
     transfer = vm9.tar_levylle(str(out / 'in.img'), [
-        *[(name, str(ROOT / 'patches/9front' / name)) for name, _, _ in chain],
-        ('chain', ' '.join(' '.join(step) for step in chain).encode() + b'\n'),
-        ('k.rc', BUILD_RC), ('nul', b'\0'),
+        ('sdiahci.c', str(source)), ('k.rc', BUILD_RC),
     ])
     export = vm9.tyhja_levy(str(out / 'kernel.img'))
     vm = vm9.Kone([(str(boot), 'raw', False, 'hd'), (transfer, 'raw', False, 'hd'),
@@ -95,7 +62,7 @@ def main():
     kernel = out / '9pc64'
     subprocess.check_call(['mcopy', '-o', '-i', f"{boot}@@{boottest['ESP_OFFSET']}",
                            kernel, '::/9pc64'])
-    print(f'Patched AHCI source blob {chain[-1][2]}', file=sys.stderr)
+    print(f'AHCI source SHA256 {vm9.sha256(source)}', file=sys.stderr)
     print(f'Native 9pc64 SHA256 {vm9.sha256(kernel)}', file=sys.stderr)
     print(boot)
 

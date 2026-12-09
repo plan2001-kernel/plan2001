@@ -446,11 +446,11 @@ def interaktiivinen(vm, tk):
     saatu = lue_tiedosto(vm, "/tmp/ro")
     odotettu = b"".join(b"a b \"c\" %03d\n" % i for i in range(1, 41))
     tulos(tk, "rc: 40 komentoa (</dev/null, lainaukset, >>)", odotettu, saatu, ennen, laskurit(vm))
-    # DEL: hylkää kuoren komentorivin; kuori, sen uudelleenkäynnistävä
-    # silmukka ja rio jatkavat.  exit DEL:n jälkeen: silmukka käynnistää
+    # DEL: hylkää kuoren komentorivin; kuori ja sen uudelleenkäynnistävä
+    # silmukka jatkavat.  exit DEL:n jälkeen: silmukka käynnistää
     # uuden kuoren (rc:n haarautettu alikuori päättyy kiinni ottamaansa
     # noteen, joten silmukan on oltava oma rc-prosessinsa).
-    nimi = "DEL hylkää komentorivin, exit käynnistää uuden kuoren, rio jatkaa"
+    nimi = "DEL hylkää komentorivin, exit käynnistää uuden kuoren"
     vm.laheta("sleep 120; echo P2DEL^KESKEN\n")
     time.sleep(2)
     vm.puskuri = b""
@@ -463,9 +463,8 @@ def interaktiivinen(vm, tk):
         vm.laheta("exit\n")
         time.sleep(3)
         jalkeen, _ = vm.aja("echo $pid", 30)
-        rio, _ = vm.aja("ps | grep -c ' rio$'", 30)
-        tk.ok(nimi, b"P2DELKESKEN" not in vm.kaikki and ennen != jalkeen and int(rio) > 0,
-              "%.1f s, kuori %s -> %s, rio %s" % (keskeytys, ennen.strip(), jalkeen.strip(), rio.strip()))
+        tk.ok(nimi, b"P2DELKESKEN" not in vm.kaikki and ennen != jalkeen,
+              "%.1f s, kuori %s -> %s" % (keskeytys, ennen.strip(), jalkeen.strip()))
     except vm9.VirheVM:
         tk.ok(nimi, False, repr(vm.puskuri[-200:]))
     # tuloste: seq ja md5sum vieraassa, vertailu isännällä

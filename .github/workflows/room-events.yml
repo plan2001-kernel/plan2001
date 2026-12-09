@@ -3,7 +3,7 @@ on:
   pull_request:
     paths:
       - 'sys/src/cmd/ethergw/**'
-      - 'patches/9front/sdiahci-*.diff'
+      - 'sys/src/9/pc64/shared/sdiahci.c'
       - 'tools/test/ahci*'
       - 'tools/native-amd64/ci-image'
       - '.github/workflows/room-events.yml'
@@ -34,7 +34,7 @@ jobs:
         run: |
           git diff --name-only "$BASE...$HEAD" > /tmp/pr-changed
           cat /tmp/pr-changed
-          if grep -Eq '^(patches/9front/sdiahci-.*\.diff|tools/test/ahci(-image|\.c)?|tools/native-amd64/ci-image)$' /tmp/pr-changed; then
+          if grep -Eq '^(sys/src/9/pc64/shared/sdiahci\.c|tools/test/ahci(-image|\.c)?|tools/native-amd64/ci-image)$' /tmp/pr-changed; then
             echo 'ahci=true' >> "$GITHUB_OUTPUT"
           fi
       - name: Protect CWFS and kernel from Room changes
@@ -42,9 +42,9 @@ jobs:
         env:
           AHCI: ${{ steps.paths.outputs.ahci }}
         run: |
-          if grep -E '(^patches/9front/|(^|/)cwfs/|^sys/src/9/)' /tmp/pr-changed; then
-            if [ "$AHCI" != true ] || grep -Eqv '^(patches/9front/(sdiahci-[^/]+\.diff|README|series)|tools/test/ahci(-image|\.c)?|tools/native-amd64/ci-image|\.github/workflows/room-events\.yml)$' /tmp/pr-changed; then
-              echo "Unexpected kernel or upstream patch change"
+          if grep -E '((^|/)cwfs/|^sys/src/9/)' /tmp/pr-changed; then
+            if [ "$AHCI" != true ] || grep -Eqv '^(sys/src/9/pc64/shared/sdiahci\.c|tools/test/ahci(-image|\.c)?|tools/native-amd64/ci-image|\.github/workflows/room-events\.yml)$' /tmp/pr-changed; then
+              echo "Unexpected kernel or file server change"
               exit 1
             fi
           fi

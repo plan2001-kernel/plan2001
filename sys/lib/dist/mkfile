@@ -1,0 +1,91 @@
+proto=/n/src9/sys/lib/sysconfig/proto/distproto
+bootproto=/n/src9/sys/lib/sysconfig/proto/9bootproto
+
+%.gz:D:	%
+	gzip -9 < $prereq > $target
+
+%.pi3.img:
+	@{
+	objtype=arm64
+	bootcode=/sys/src/boot/bcm/^(bootcode.bin fixup_cd.dat start_cd.elf fixup4cd.dat start4cd.elf bcm2711-rpi-4-b.dtb LICENCE.broadcom)
+	kernel=/n/src9/$objtype/^(9pi3 9pi4)
+	> /env/config.txt {
+		echo '[pi4]'
+		echo 'kernel=9pi4'
+		echo 'arm_64bit=1'
+		echo '[pi3]'
+		echo 'kernel=9pi3'
+		echo 'arm_64bit=1'
+		echo '[all]'
+		echo 'gpu_mem=16'
+		echo 'core_freq=250'
+		echo 'enable_uart=1'
+		echo 'boot_delay=1'
+	}
+	> /env/cmdline.txt {
+		echo 'console=0'
+	}
+	fatfiles=(/env/config.txt /env/cmdline.txt $bootcode $kernel)
+	mb=1885	# storage vendors idea of 2GB
+	mk $target.$pid.disk
+	mv $target.$pid.disk $target
+	}
+
+%.disk:D:	$proto $fatfiles
+	@{rfork n
+	mk binds
+	rm -f $target
+	s=`{basename $target}
+	if(~ $target *.qcow2.*){
+		disk/qcowfs -n `{echo $mb '*1048576' | pc} $target
+		disk/partfs -m /n/$s /mnt/qcow/data
+	}
+	if not {
+		dd -if /dev/zero -of $target -bs 1048576 -oseek $mb -count 1
+		disk/partfs -m /n/$s $target
+	}
+	d=/n/$s/sdXX
+	disk/mbr $d/data
+	if(~ $target *.pi3.img.*){
+		{
+			echo 'a p1 . .+100M'
+			echo 't p1 FAT32'
+			echo 'a p2 . $'
+			echo 't p2 PLAN9'
+			echo 'A p1'
+			echo 'p'
+			echo 'w'
+			echo 'q'
+		} | disk/fdisk -b $d/data
+		disk/prep -bw -a^(nvram fs) $d/plan9
+		disk/format -d $d/dos $fatfiles
+	}
+	hjfs -f $d/fs -n $s -S -r
+	{
+		echo echo on
+		echo create /dist sys sys 775 d
+		echo create /usr sys sys 775 d
+		user=glenda
+		echo newuser $user
+		echo newuser adm +$user
+		echo newuser sys +$user
+		echo newuser upas +$user
+		echo echo off
+		sleep 1
+	} >> /srv/$s.cmd
+	mount -N -c /srv/$s /n/newfs
+	disk/mkfs -z 4096 -U -s /n/src9 -d /n/newfs <{cat $proto $bootproto}
+	echo sync >> /srv/$s.cmd
+	echo halt >> /srv/$s.cmd
+	while(test -e /srv/$s.cmd) sleep 1
+	exit ''
+	}
+
+binds:V:
+	test -d /n/src9/.git && bind /n/src9 /n/src9/dist/9front
+	bind cfg /n/src9/cfg
+	bind mail/lib /n/src9/mail/lib
+	bind ndb /n/src9/lib/ndb
+	bind -a adm/timezone /n/src9/adm/timezone
+	aux/stub -d /n/src9/usr
+	bind usr /n/src9/usr

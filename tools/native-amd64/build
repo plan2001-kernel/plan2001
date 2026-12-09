@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Plan2001 AMD64: lukitun 9front-lähteen (upstream/9front.lock, tools/tree)
+Plan2001 AMD64: tämän repon puun (tools/tree)
 koko /sys/src (kirjastot, ohjelmat), pc64-ydin (9pc64) ja UEFI-loader
 (bootx64.efi) 9frontin omalla työkaluketjulla (mk, 6c, 6a, 6l,
 aux/aout2efi) bootstrap-koneessa QEMU:ssa, kahdessa vaiheessa (build.rc).
@@ -9,14 +9,14 @@ käytetä.
 
     tools/native-amd64/build [--shared HAK] [--out HAK] [--aa64]
 
-Lähteet: koottu puu (tools/tree) + yhteinen BootInfo v1
+Lähteet: tämän repon puu (tools/tree) + yhteinen BootInfo v1
 (sys/include/bootinfo.h, sys/src/9/port/boot{info,args,fb}.c) hakemistosta
---shared (oletus: tämä puu).  Bootstrap: lukon BOOT_ISO (SHA256
+--shared (oletus: tämä puu).  Bootstrap: upstream/9front.reviewedin BOOT_ISO (SHA256
 tarkistetaan; vain vaiheen 1 työkalut).  Käännöskone: PLAN2001_BUILDVM
 (oletus ~/.cache/plan2001/base.qcow2), ajetaan kertakäyttöisen
 qcow2-kerroksen päällä ilman verkkoa.  Tulokset: --out (oletus
-~/.cache/plan2001/native-amd64): root.tar (käännetty juuri: koottu puu
-ja tools/distfiles, /amd64/bin, /amd64/lib, /acme/bin/amd64, asennetut
+~/.cache/plan2001/native-amd64): root.tar (käännetty juuri: puu
+ja tools/distfiles, /amd64/bin, /amd64/lib, asennetut
 rc-skriptit, man-indeksit), 9pc64, bootx64.efi, rc, kbdfs, build.log.
 """
 

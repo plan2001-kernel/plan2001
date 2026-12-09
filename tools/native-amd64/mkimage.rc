@@ -5,7 +5,7 @@
 #
 #	ESP (GPT, isännän tekemä)	FAT: \EFI\BOOT\BOOTX64.EFI, 9pc64, plan9.ini
 #	Plan 9 -osio (GPT)		nvram fscache fsworm other, cwfs64x
-#					ja jakelu (allproto): koottu puu
+#					ja jakelu (allproto): puu
 #					(tools/tree, tools/distfiles) ja sen
 #					käännös (tools/native-amd64/build)
 #
@@ -118,7 +118,7 @@ while(! mount -c /srv/$sname /n/newfs){
 	sleep 2
 }
 
-echo '--- jakelu (inst/copydist): koottu puu ja käännös'
+echo '--- jakelu (inst/copydist): puu ja käännös'
 disk/mkfs -z 16372 -U -s $r -d /n/newfs $r/sys/lib/sysconfig/proto/allproto >/tmp/mkfs.p2 >[2=1]
 tail -5 /tmp/mkfs.p2
 if(grep -s 'can''t (create|write)|file system full' /tmp/mkfs.p2)

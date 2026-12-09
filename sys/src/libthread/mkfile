@@ -1,0 +1,69 @@
+</$objtype/mkfile
+
+LIB=/$objtype/lib/libthread.a
+
+OFILES=\
+	$objtype.$O\
+	channel.$O\
+	chanprint.$O\
+	create.$O\
+	debug.$O\
+	exec.$O\
+	exit.$O\
+	id.$O\
+	iocall.$O\
+	ioclose.$O\
+	iodial.$O\
+	ioopen.$O\
+	ioproc.$O\
+	ioread.$O\
+	ioreadn.$O\
+	iosleep.$O\
+	iowrite.$O\
+	ioflush.$O\
+	kill.$O\
+	lib.$O\
+	main.$O\
+	note.$O\
+	ref.$O\
+	rendez.$O\
+	sched.$O\
+
+CFILES=\
+	amd64.c\
+	channel.c\
+	chanprint.c\
+	create.c\
+	debug.c\
+	dial.c\
+	example.c\
+	exec.c\
+	exit.c\
+	id.c\
+	iocall.c\
+	ioclose.c\
+	iodial.c\
+	ioopen.c\
+	ioproc.c\
+	ioread.c\
+	ioreadn.c\
+	iowrite.c\
+	kill.c\
+	lib.c\
+	main.c\
+	note.c\
+	rendez.c\
+	sched.c\
+	test.c\
+	tprimes.c\
+
+HFILES=\
+	/sys/include/thread.h\
+	threadimpl.h\
+
+all:V:	$LIB sched.$objtype.acid channel.$objtype.acid
+
+</sys/src/cmd/mksyslib
+
+$O.tprimes: tprimes.$O $LIB
+	$LD -o $target $prereq
