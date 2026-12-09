@@ -1,6 +1,95 @@
-#!/bin/bash
-# 9front's source this tree was last reviewed against:
-# upstream/9front.reviewed's COMMIT, unpacked once into build/upstream
-# (tools/upstream source).  Prints its
-# directory.
-exec "$(cd "$(dirname "$0")" && pwd)/upstream" source
+#!/usr/bin/env python3
+"""
+Plan2001:n jakelu: perus- ja palvelinjoukko (README, Tree contents).
+Malli on OpenBSD:n base: ydin, peruskirjasto ja -työkalut, kääntäjät
+sekä palvelinjärjestelmän palvelut.  Jakelusta puuttuu graafinen
+käyttöliittymäkerros.
+
+  tools/release list            tulostaa joukon polut
+  tools/release check --out DIR tarkistaa tools/native-amd64/buildin
+                                tuotoksen (DIR/9pc64, DIR/root.tar):
+                                joukko on mukana, poisjätetyt eivät
+
+Joukkoa muutetaan tässä ja READMEssa samassa commitissa.
+"""
+
+import argparse
+import os
+import sys
+import tarfile
+
+ARK = ("amd64",)
+
+# ydin: kirjastot, rc, perustyökalut, mk, AMD64- ja ARM64-kääntäjät, acid ja db
+YDIN = (
+    ["$a/lib/%s.a" % k for k in ("libc", "libsec", "libauth", "libauthsrv", "libip", "libndb", "lib9p",
+                                 "libthread", "libbio", "libregexp", "libflate", "libmp", "libdisk", "libString")]
+    + ["$a/bin/%s" % p for p in ("rc", "mk", "cpp", "6c", "6a", "6l", "7c", "7a", "7l", "acid", "db",
+                                 "ls", "cat", "cp", "mv", "rm", "mkdir", "chmod", "ed", "sam", "awk", "sed",
+                                 "grep", "sort", "wc", "tar", "gzip", "diff", "cmp", "date", "ps",
+                                 "bind", "mount", "unmount", "ns", "srv", "dd", "xd", "ssh",
+                                 "git/fs", "git/serve", "git/clone", "git/pull", "git/push", "disk/mkfs", "disk/prep", "disk/edisk")]
+    + ["rc/bin/%s" % p for p in ("cpurc", "termrc", "fshalt", "reboot", "man", "lc", "kill", "hget")]
+)
+
+# palvelimet: tiedostojärjestelmät, auth, verkkopalvelut, web, WireGuard, tilit
+PALVELIMET = (
+    ["$a/bin/%s" % p for p in ("cwfs64x", "gefs", "hjfs",
+                                 "auth/keyfs", "auth/authsrv", "auth/factotum", "auth/secstore",
+                                 "auth/secstored", "auth/changeuser", "auth/acmed",
+                                 "aux/listen", "aux/listen1", "exportfs", "ndb/cs", "ndb/dns",
+                                 "ip/ipconfig", "tlssrv", "tlsclient", "ip/wgkey",
+                                 "auth/accountd", "auth/asuser")]
+    + ["rc/bin/%s" % p for p in ("rcpu", "rexport", "rc-httpd/rc-httpd", "wgsetup")]
+)
+
+# README:n poisjättämät: graafinen käyttöliittymäkerros, PostScript, pelit, fontit
+POIS = (
+    ["$a/bin/%s" % p for p in ("rio", "acme", "samterm", "plumber", "page", "aux/tr2post", "aux/vga",
+                                 "vmx")]
+    + ["sys/lib/postscript", "lib/font", "sys/games", "acme", "sys/src/cmd/gs", "sys/src/ape"]
+)
+
+
+def laajenna(polut):
+    return [p.replace("$a", a) for p in polut for a in (ARK if "$a" in p else ("",))]
+
+
+def lista(_):
+    for p in laajenna(YDIN + PALVELIMET):
+        print(p)
+    return 0
+
+
+def check(a):
+    virheet = []
+    if not os.path.isfile(os.path.join(a.out, "9pc64")):
+        virheet.append("9pc64 puuttuu")
+    tar = os.path.join(a.out, "root.tar")
+    if not os.path.isfile(tar):
+        print("release: %s puuttuu: aja tools/native-amd64/build" % tar, file=sys.stderr)
+        return 1
+    with tarfile.open(tar) as t:
+        nimet = set(n.rstrip("/").removeprefix("./") for n in t.getnames())
+    virheet += ["puuttuu: " + p for p in laajenna(YDIN + PALVELIMET) if p not in nimet]
+    hakemistot = set(n.rsplit("/", 1)[0] for n in nimet if "/" in n)
+    virheet += ["mukana: " + p for p in laajenna(POIS) if p in nimet or p in hakemistot]
+    for v in virheet:
+        print("release: " + v)
+    print("release: %d polkua, %s" % (len(laajenna(YDIN + PALVELIMET)), "FAIL" if virheet else "OK"))
+    return 1 if virheet else 0
+
+
+def main(argv):
+    ap = argparse.ArgumentParser(prog="release", description=__doc__.strip().splitlines()[0])
+    sub = ap.add_subparsers(dest="komento", required=True)
+    sub.add_parser("list").set_defaults(f=lista)
+    c = sub.add_parser("check")
+    c.add_argument("--out", required=True, help="tools/native-amd64/buildin --out")
+    c.set_defaults(f=check)
+    a = ap.parse_args(argv)
+    return a.f(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
