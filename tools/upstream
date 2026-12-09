@@ -34,7 +34,7 @@ tiedoston patchit ketjuuntuvat series-järjestyksessä.
 
 Välimuisti: $PLAN2001_CACHE/9front.git (oletus ~/.cache/plan2001).
 
-Kerros: riippuva repo (esim. plan2001-wasm32) kokoaa omat patchinsa ja
+Kerros: toinen repo voi koota omat patchinsa ja
 tiedostonsa tämän repon kootun puun päälle samalla koodilla:
   PLAN2001_LAYER=JUURI   omat tiedostot ja patches/ tästä juuresta, ei karsintaa
   PLAN2001_PATCHES=HAK   patch-hakemisto (oletus JUURI/patches/9front)

@@ -1,7 +1,7 @@
 /*
  * seckeys - factotum's keys from secstore, and a copy of them on the
- * machine's disk for when there is no secstore: the wasm32 machine's
- * /boot/secstore.
+ * machine's disk for when there is no secstore: the
+ * machine's /boot/secstore.
  *
  * The secstore password is asked once (readcons: not echoed) and goes to
  * the programs that need it through pipes, as their -i takes it:

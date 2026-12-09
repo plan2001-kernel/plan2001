@@ -6,8 +6,7 @@ parts: the data, a BootInfo blob, the same for every ISA
 entry, the ISA's own: the UEFI loader (`sys/src/boot/efi`) passes the
 blob's address in a register (AMD64: `RDI` at `_efi64`,
 `pc64-uefi-bootinfo.diff`; ARM64: `X0`).  BootInfo v1 is the same for
-every ISA; a port outside this repository (plan2001-wasm32) builds the
-same blob in its own firmware.
+every ISA.
 
 The rule: **the loader says where things are; the kernel does not
 guess.**  Neither part has a fixed physical address.
