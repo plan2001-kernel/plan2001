@@ -595,10 +595,18 @@ closeconv(Conv *cv)
 
 	qlock(cv);
 
-	if(--cv->inuse > 0) {
+	if(cv->inuse > 1) {
+		cv->inuse--;
 		qunlock(cv);
 		return;
 	}
+
+	/*
+	 *  inuse pysyy nollaa suurempana, kunnes purku on valmis:
+	 *  protokollan close voi pudottaa lukon (tcpclose → tcpoutput),
+	 *  ja silloin Fsprotoclone ei saa ottaa keskustelua uudelle
+	 *  omistajalle, jonka tilan alla oleva Idle-kirjoitus nollaisi.
+	 */
 
 	/* close all incoming calls since no listen will ever happen */
 	for(nc = cv->incall; nc != nil; nc = cv->incall){
@@ -617,6 +625,7 @@ closeconv(Conv *cv)
 		(*cv->p->close)(cv);
 
 	cv->state = Idle;
+	cv->inuse--;
 	qunlock(cv);
 }
 
