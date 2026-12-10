@@ -16,9 +16,15 @@ QEMU:ssa (tools/native-amd64/cpuvieras.py) ja headless-Chromiumissa:
   poisto, disable/enable, epäonnistuneen luonnin peruminen ja uusinta
 - auth/asuser: istunnon käyttäjänä, tiedoston oikeudet (toinen käyttäjä ei
   lue 600-tiedostoa), päättynyt istunto, ei-hostownerin pyyntö
-- Chromium (virtuaaliautentikaattorit, PRF päällä ja pois): kutsu,
-  passkey tällä laitteella, evästeet pois, kirjautuminen, toinen passkey
-  turva-avaimeen, lista, poisto, istunto asuserille
+- laiteavaimet (#107, ohjelmistoavain P-256, raaka r||s): denroll, dlogin,
+  dadd, pair dapprove/dadd, tarkoitus, alkuperä, haasteet (puuttuva,
+  toistettu, passkeyn ja laiteavaimen ristiin), toisen tilin avain
+- palautus: recover/drecover, odottava laite ei kirjaudu, peruminen
+  (laite ja host owner), voimaantulo (-w 15): vanhat avaimet ja istunnot
+  pois, tapahtumat DIR/events:ssä
+- Chromium: kutsu -> tämän laitteen avain, evästeet pois -> automaattinen
+  kirjautuminen, toinen laite pariutuksella (erillinen selainkonteksti),
+  passkey-tilin kirjautuminen lisää laiteavaimen (siirtymä), istunto asuserille
 
 Kuva: amd64-asennuskuva (tools/native-amd64/mkimage), jossa kääntäjät ja
 /sys/src; kuvaa ei muuteta (kertakäyttöinen kopio).  Tulostaa OK/FAIL-
@@ -48,8 +54,9 @@ import time
 import urllib.parse
 import urllib.request
 
-from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 
 sys.dont_write_bytecode = True
 TAMA = os.path.dirname(os.path.abspath(__file__))
@@ -79,6 +86,8 @@ LAHTEET = [
     ("sys/src/cmd/accounts/mkfile", "/sys/src/cmd/accounts/mkfile"),
     ("sys/src/cmd/accounts/conn.h", "/sys/src/cmd/accounts/conn.h"),
     ("sys/src/cmd/accounts/conn.c", "/sys/src/cmd/accounts/conn.c"),
+    ("sys/src/cmd/accounts/devkey.h", "/sys/src/cmd/accounts/devkey.h"),
+    ("sys/src/cmd/accounts/devkey.c", "/sys/src/cmd/accounts/devkey.c"),
     ("sys/src/cmd/accounts/accountd.c", "/sys/src/cmd/accounts/accountd.c"),
     ("sys/src/cmd/accounts/account.c", "/sys/src/cmd/accounts/account.c"),
     ("sys/src/cmd/accounts/asuser.c", "/sys/src/cmd/accounts/asuser.c"),
@@ -193,6 +202,25 @@ class Passkey:
         return a
 
 
+class Laite:
+    """Laiteavain kuten selaimen WebCrypto: P-256, SPKI, allekirjoitus r||s."""
+
+    def __init__(self):
+        self.key = ec.generate_private_key(ec.SECP256R1())
+        self.spki = b64u(self.key.public_key().public_bytes(serialization.Encoding.DER,
+                                                            serialization.PublicFormat.SubjectPublicKeyInfo))
+
+    def sig(self, tarkoitus, origin, chal):
+        der = self.key.sign(("plan2001-device-v1 %s %s %s" % (tarkoitus, origin, chal)).encode(),
+                            ec.ECDSA(hashes.SHA256()))
+        r, s = decode_dss_signature(der)
+        return b64u(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+
+    def vastaus(self, tarkoitus, origin, chal, lahetetty=None):
+        """SPKI SIG ORIGIN"""
+        return "%s %s %s" % (self.spki, self.sig(tarkoitus, origin, chal), lahetetty or origin)
+
+
 def client(tyyppi, chal, origin, **lisa):
     d = {"type": tyyppi, "challenge": chal, "origin": origin, "crossOrigin": False}
     d.update(lisa)
@@ -263,7 +291,7 @@ class Testi:
         skripti = "\n".join([
             "#!/bin/rc",
             "rfork e",
-            "a=(-l -r %s -o %s -d 9front -g lab -g 'proj*' -R 20)" % (RP, self.origin),
+            "a=(-l -r %s -o %s -d 9front -g lab -g 'proj*' -R 20 -w 15)" % (RP, self.origin),
             "auth/accountd $a -c %s >>[2]/usr/glenda/accountd.log &" % self.fscons,
             # toinen: konsoli, jota ei ole (luonnin peruminen)
             "auth/accountd $a -c /srv/eiole.cmd -s accountd2 >>[2]/usr/glenda/accountd2.log &",
@@ -459,6 +487,7 @@ class Testi:
         tk.ok("kutsulista: vain tiivisteet", ka not in self.account("invites"))
 
         alice = Passkey()
+        self.alice = alice
         e = self.enroll
         self.odota("enroll: ei kutsua", e(alice, b64u(os.urandom(24))), "error no such invitation")
         self.odota("enroll: ei UV:tä", e(alice, ka, flags=0x01), "error the user not verified")
@@ -728,18 +757,219 @@ class Testi:
         t = self.aja("auth/asuser cat /dev/user", stdin=(self.tf + "\n").encode(), aikaraja=60)
         tk.ok("asuser: suljettu tili hylätään", t.koodi != 0 and "frank" not in t.stdout, t)
 
+    # --- laiteavaimet ja palautus (#107) ---
+
+    def dk(self, haasterivi, teko, w=None):
+        """haaste ja pyyntö samalla yhteydellä; teko(haasteen kentät) -> rivi"""
+        oma = w is None
+        w = w or self.ws()
+        try:
+            f, r = self.haaste(w, haasterivi)
+            if f is None:
+                return r
+            return w.ask(teko(f))
+        finally:
+            if oma:
+                w.close()
+
+    def dlogin(self, laite, tarkoitus="login"):
+        return self.dk("challenge dlogin", lambda f: "dlogin " + laite.vastaus(tarkoitus, self.origin, f[1]))
+
+    def tapahtumat(self):
+        return self.aja("cat /adm/accounts/events").stdout
+
+    def laiteavaimet(self):
+        tk = self.tk
+        o = self.origin
+        evil = "https://evil.example"
+        kd = self.account("invite", "dora", "3600", "lab").split(" ")[1]
+        d1, d2 = Laite(), Laite()
+
+        def den(laite, tarkoitus="enroll", origin=o, lahetetty=None, koodi=kd, lab="-"):
+            return self.dk("challenge denroll " + koodi, lambda f: "denroll %s %s %s" % (
+                koodi, laite.vastaus(tarkoitus, origin, f[1], lahetetty), lab))
+
+        f, r = self.haaste(self.ws(), "challenge denroll " + kd)
+        tk.ok("challenge denroll: haaste ja nimi", f is not None and len(f) == 3 and f[2] == "dora", r)
+        self.odota("denroll: väärä tarkoitus", den(d1, "login"), "error bad signature")
+        self.odota("denroll: vieras alkuperä", den(d1, origin=evil), "error bad origin")
+        self.odota("denroll: allekirjoitettu vieraalle, lähetetty omana", den(d1, origin=evil, lahetetty=o),
+                   "error bad signature")
+        self.odota("denroll: toinen haaste", self.dk("challenge denroll " + kd, lambda f: "denroll %s %s -" % (
+            kd, d1.vastaus("enroll", o, b64u(os.urandom(32))))), "error bad signature")
+        self.odota("denroll: toisen avaimen allekirjoitus", self.dk("challenge denroll " + kd, lambda f: "denroll %s %s %s %s -" % (
+            kd, d1.spki, d2.sig("enroll", o, f[1]), o)), "error bad signature")
+        self.odota("denroll: passkeyn haaste", self.dk("challenge enroll " + kd, lambda f: "denroll %s %s -" % (
+            kd, d1.vastaus("enroll", o, f[1]))), "error no challenge for this")
+        pk = Passkey()
+        self.odota("enroll (passkey): laiteavaimen haaste", self.dk("challenge denroll " + kd, lambda f: "enroll %s %s %s %s -" % (
+            kd, pk.id, b64u(pk.authdata(RP, 0x05, 0, at=True)), b64u(client("webauthn.create", f[1], o)))),
+            "error no challenge for this")
+        self.odota("denroll: ei haastetta", self.kysy("denroll %s %s -" % (kd, d1.vastaus("enroll", o, b64u(os.urandom(32))))),
+                   "error no challenge")
+        w = self.ws()
+        r = self.dk("challenge denroll " + kd, lambda f: "denroll %s %s %s" % (
+            kd, d1.vastaus("enroll", o, f[1]), b64u("Doran kone".encode())), w=w)
+        self.odota("denroll dora: istunto", r, "ok ")
+        tk.ok("denroll: vastaus TOKEN NAME EXPIRES", len(r.split(" ")) == 4 and r.split(" ")[2] == "dora", r)
+        td = r.split(" ")[1]
+        self.odota("denroll: toisto samalla yhteydellä", w.ask("denroll %s %s -" % (kd, d1.vastaus("enroll", o, "x"))),
+                   "error no challenge")
+        w.close()
+        self.odota("denroll: kutsu kerran", den(d2), "error no such invitation")
+        r = self.kysy("creds " + td)
+        tk.ok("creds: doralla yksi laiteavain (device)", r.startswith("ok\n") and r.count("\n") == 1
+              and r.endswith(" device"), r)
+        t = self.aja("grep '^[0-9]*:dora:' /adm/users; grep ':lab:' /adm/users")
+        tk.ok("dora: tiedostopalvelimen käyttäjä ja ryhmä lab", ":dora:dora:" in t.stdout
+              and any(":lab:" in x and "dora" in x.split(":")[3] for x in t.stdout.splitlines()), t.stdout)
+
+        self.odota("dlogin: dora", self.dlogin(d1), "ok ")
+        self.odota("dlogin: tuntematon avain", self.dlogin(d2), "error no such device key")
+        self.odota("dlogin: väärä tarkoitus", self.dlogin(d1, "enroll"), "error bad signature")
+        self.odota("dlogin: ei haastetta", self.kysy("dlogin " + d1.vastaus("login", o, b64u(os.urandom(32)))),
+                   "error no challenge")
+        self.odota("dlogin: passkeyn haaste", self.dk("challenge login", lambda f: "dlogin " + d1.vastaus(
+            "login", o, f[1])), "error no challenge for this")
+        t = self.aja("auth/asuser cat /dev/user", stdin=(td + "\n").encode(), aikaraja=60)
+        tk.ok("asuser: laiteavaimen istunto -> dora", t.stdout.strip() == "dora", t)
+
+        # siirtymä: passkey-tilille laiteavain (tuore istunto)
+        ta = self.login(self.alice).split(" ")[1]
+        a1, a2 = Laite(), Laite()
+        dadd = lambda tok, laite, tarkoitus="add": self.dk("challenge dadd " + tok, lambda f: "dadd %s %s -" % (
+            tok, laite.vastaus(tarkoitus, o, f[1])))
+        self.odota("dadd: väärä tarkoitus", dadd(ta, a1, "login"), "error bad signature")
+        r = dadd(ta, a1)
+        self.odota("dadd: alicelle laiteavain", r, "ok ")
+        ha1 = r.split(" ")[1]
+        self.odota("dadd: sama avain uudelleen", dadd(ta, a1), "error the device key is known")
+        self.odota("dadd: ilman istuntoa", dadd(b64u(os.urandom(32)), a2), "error no such session")
+        r = self.dlogin(a1)
+        tk.ok("dlogin: alice laiteavaimella", r.split(" ")[2:3] == ["alice"], r)
+        r = self.kysy("creds " + ta)
+        tk.ok("creds: alicella passkey ja laiteavain", " passkey" in r and " device" in r, r)
+        self.odota("revoke: alicen laiteavain", self.kysy("revoke %s %s" % (ta, ha1)), "ok")
+        self.odota("revoke: poistettu ei kirjaudu", self.dlogin(a1), "error no such device key")
+        self.odota("dadd: alicelle toinen laiteavain", dadd(ta, a2), "ok ")
+
+        # toinen laite: pariutus doran laiteavaimella
+        r = self.kysy("pair new " + td)
+        self.odota("pair new: dora", r, "ok ")
+        koodi = r.split(" ")[1]
+        r = self.kysy("pair claim " + koodi)
+        self.odota("pair claim", r, "ok ")
+        avain, vahvistus = r.split(" ")[1], r.split(" ")[2]
+        papp = lambda laite, tarkoitus="pair": self.dk("challenge pair %s %s" % (td, koodi), lambda f: "pair dapprove %s %s %s" % (
+            td, koodi, laite.vastaus(tarkoitus, o, f[1])))
+        self.odota("pair dapprove: toisen tilin laiteavain", papp(a2), "error not this account's device key")
+        self.odota("pair dapprove: väärä tarkoitus", papp(d1, "login"), "error bad signature")
+        self.odota("pair status: yhä claimed", self.kysy("pair status %s %s" % (td, koodi)), "ok claimed " + vahvistus)
+        self.odota("pair dapprove: doran laiteavain", papp(d1), "ok")
+        self.odota("pair status: approved", self.kysy("pair status %s %s" % (td, koodi)), "ok approved")
+        d3 = Laite()
+        pdadd = lambda laite, tarkoitus="pairadd": self.dk("challenge pairadd " + avain, lambda f: "pair dadd %s %s -" % (
+            avain, laite.vastaus(tarkoitus, o, f[1])))
+        self.odota("pair dadd: väärä tarkoitus", pdadd(d3, "add"), "error bad signature")
+        r = pdadd(d3)
+        self.odota("pair dadd: uusi laite saa istunnon", r, "ok ")
+        tk.ok("pair dadd: tili dora", r.split(" ")[2:3] == ["dora"], r)
+        self.odota("pair status: done", self.kysy("pair status %s %s" % (td, koodi)), "ok done")
+        self.odota("pair dadd: kerran", pdadd(Laite()), "error no such pairing")
+        tk.ok("dlogin: uusi laite -> dora", self.dlogin(d3).split(" ")[2:3] == ["dora"])
+        tk.ok("tapahtumat: pair-done dora", " pair-done dora" in self.tapahtumat(), self.tapahtumat())
+
+        # palautus: peruminen
+        r = self.account("recover", "dora", "carl", "3600")
+        self.odota("recover dora (carl)", r, "ok ")
+        rk = r.split(" ")[1]
+        self.odota("recover: toinen samalle tilille", self.account("recover", "dora", "-", "3600"),
+                   "error a recovery of the account is open")
+        self.odota("recover: ei tiliä", self.account("recover", "nosuch", "-", "3600"), "error no such account")
+        self.odota("recover: huono aika", self.account("recover", "bob", "-", "5"), "error bad time")
+        tk.ok("recoveries: dora carl open", "\ndora carl open " in self.account("recoveries"),
+              self.account("recoveries"))
+        self.odota("recovery: tilin laite näkee avoimen", self.kysy("recovery " + td), "ok open carl ")
+        self.odota("challenge drecover: keksitty koodi", self.kysy("challenge drecover " + b64u(os.urandom(32))),
+                   "error no such recovery")
+        d4 = Laite()
+        drec = lambda koodi, laite, tarkoitus="recover": self.dk("challenge drecover " + koodi, lambda f: "drecover %s %s -" % (
+            koodi, laite.vastaus(tarkoitus, o, f[1])))
+        f, r = self.haaste(self.ws(), "challenge drecover " + rk)
+        tk.ok("challenge drecover: nimi dora", f is not None and f[2:] == ["dora"], r)
+        self.odota("drecover: väärä tarkoitus", drec(rk, d4, "enroll"), "error bad signature")
+        self.odota("drecover: odottamaan", drec(rk, d4), "ok pending ")
+        self.odota("drecover: koodi kerran", drec(rk, Laite()), "error no such recovery")
+        self.odota("dlogin: odottava laite ei kirjaudu", self.dlogin(d4), "error the recovery is not done yet")
+        self.odota("recovery: odottava", self.kysy("recovery " + td), "ok pending carl ")
+        r = self.kysy("creds " + td)
+        hp = [x.split(" ")[0] for x in r.split("\n")[1:] if x.endswith(" pending")]
+        tk.ok("creds: odottava laite näkyy (pending)", len(hp) == 1, r)
+        if hp:
+            self.odota("revoke: odottavaa ei poisteta (peruminen)", self.kysy("revoke %s %s" % (td, hp[0])),
+                       "error a pending recovery")
+        self.odota("rename: ei palautuksen aikana", self.account("rename", "dora", "dorothy"),
+                   "error a recovery of the account is open")
+        self.odota("recovery cancel: doran laite", self.kysy("recovery cancel " + td), "ok")
+        self.odota("recovery: ei enää", self.kysy("recovery " + td), "ok none")
+        tk.ok("peruttu: odottava laite pois", " pending" not in self.kysy("creds " + td))
+        self.odota("peruttu: laite ei kirjaudu", self.dlogin(d4), "error no such device key")
+        ev = self.tapahtumat()
+        tk.ok("tapahtumat: recover-start dora carl, recover-cancel dora dora",
+              " recover-start dora carl" in ev and " recover-cancel dora dora" in ev, ev)
+
+        # host owner peruu
+        self.odota("recover bob", self.account("recover", "bob", "-", "3600"), "ok ")
+        self.odota("unrecover bob", self.account("unrecover", "bob"), "ok")
+        tk.ok("recoveries: ei bobia", "\nbob " not in self.account("recoveries"), self.account("recoveries"))
+        self.odota("unrecover: ei palautusta", self.account("unrecover", "bob"), "error no recovery")
+
+        # voimaantulo (-w 15): vain uusi laite jää, istunnot päättyvät
+        rk2 = self.account("recover", "dora", "-", "3600").split(" ")[1]
+        d5 = Laite()
+        r = drec(rk2, d5)
+        self.odota("drecover: toinen palautus", r, "ok pending ")
+        # DUE on vieraan kellosta: odotetaan, kunnes uusi laite kirjautuu (-w 15, tarkistus ~1,6 s välein)
+        loppu = time.time() + 90
+        while True:
+            r = self.dlogin(d5)
+            if r.startswith("ok ") or time.time() > loppu:
+                break
+            time.sleep(2)
+        self.odota("voimassa: uusi laite kirjautuu", r, "ok ")
+        self.odota("voimassa: vanha laite pois", self.dlogin(d1), "error no such device key")
+        self.odota("voimassa: pariutettu laite pois", self.dlogin(d3), "error no such device key")
+        self.odota("voimassa: vanha istunto päättyi", self.kysy("session " + td), "error no such session")
+        tk.ok("voimassa: tapahtuma recover-done dora", " recover-done dora -" in self.tapahtumat(), self.tapahtumat())
+        tk.ok("voimassa: recoveries tyhjä", self.account("recoveries") == "ok", self.account("recoveries"))
+        r = self.dlogin(d5)
+        tk.ok("voimassa: doralla yksi laite", r.startswith("ok ") and self.kysy("creds " + r.split(" ")[1]).count("\n") == 1)
+        loki = self.accountd_loki()
+        tk.ok("loki: ei palautus- eikä pariutuskoodeja", all(k not in loki for k in (rk, rk2, koodi, avain)))
+
     # --- Chromium ---
 
-    def selain(self, prf):
+    def selain(self):
         tk = self.tk
-        nimi = "cora" if prf else "dana"
-        koodi = self.account("invite", nimi, "3600", "lab").split(" ")[1]
+        koodi = self.account("invite", "cora", "3600", "lab").split(" ")[1]
+        # passkey-tili siirtymän testiin: sen avain virtuaaliseen autentikaattoriin
+        kg = self.account("invite", "gina", "3600").split(" ")[1]
+        gina = Passkey()
+        w = self.ws()
+        try:
+            f, _ = self.haaste(w, "challenge enroll " + kg)
+            kahva = f[3]
+            r = w.ask("enroll %s %s %s %s -" % (kg, gina.id, b64u(gina.authdata(RP, 0x05, 0, at=True)),
+                                                 b64u(client("webauthn.create", f[1], self.origin))))
+        finally:
+            w.close()
+        self.odota("selain: gina passkeylla (siirtymää varten)", r, "ok ")
         profiili = tempfile.mkdtemp(prefix="chromium-", dir=self.a.tmpdir)
         chrome = subprocess.Popen(["chromium", "--headless=new", "--no-sandbox", "--disable-gpu",
                                    "--password-store=basic", "--user-data-dir=" + profiili,
                                    "--remote-debugging-port=0", "--window-size=500,800", "about:blank"],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        mika = "PRF" if prf else "ei PRF"
+        sivut = []
         try:
             dt = None
             for _ in range(100):
@@ -749,24 +979,21 @@ class Testi:
                     break
                 except Exception:
                     time.sleep(0.2)
-            url = "http://localhost:%d/#invite=%s" % (self.httpportti, koodi)
-            t = json.loads(urllib.request.urlopen(urllib.request.Request(
-                "http://127.0.0.1:%d/json/new?%s" % (dt, urllib.parse.quote("about:blank", safe="")),
-                method="PUT")).read())
-            cdp = devtools.Cdp(t["webSocketDebuggerUrl"])
-            cdp.call("Page.enable")
-            cdp.call("Runtime.enable")
-            cdp.call("Network.enable")
-            cdp.call("WebAuthn.enable", enableUI=False)
-            sisa = cdp.call("WebAuthn.addVirtualAuthenticator", options={
-                "protocol": "ctap2", "ctap2Version": "ctap2_1", "transport": "internal",
-                "hasResidentKey": True, "hasUserVerification": True, "isUserVerified": True,
-                "hasPrf": prf, "automaticPresenceSimulation": True})["authenticatorId"]
-            # turva-avain (usb) vasta lisäysvaiheessa: tyhjä autentikaattori lopettaisi
-            # löydettävän kirjautumisen NotAllowediin ennen sisäistä
-            cdp.call("Page.navigate", url=url)
+            selain = devtools.Cdp(json.loads(urllib.request.urlopen(
+                "http://127.0.0.1:%d/json/version" % dt).read())["webSocketDebuggerUrl"])
+            pohja = "http://localhost:%d/" % self.httpportti
 
-            def odota(lauseke, mita, secs=60):
+            def sivu():
+                """oma selainkonteksti: oma IndexedDB ja evästeet (toinen laite)"""
+                ctx = selain.call("Target.createBrowserContext")["browserContextId"]
+                tid = selain.call("Target.createTarget", url="about:blank", browserContextId=ctx)["targetId"]
+                cdp = devtools.Cdp("ws://127.0.0.1:%d/devtools/page/%s" % (dt, tid))
+                for m in ("Page.enable", "Runtime.enable", "Network.enable"):
+                    cdp.call(m)
+                sivut.append(cdp)
+                return cdp
+
+            def odota(cdp, lauseke, mita, secs=60):
                 loppu = time.time() + secs
                 while time.time() < loppu:
                     try:
@@ -776,79 +1003,94 @@ class Testi:
                         pass
                     time.sleep(0.3)
                 st = cdp.js("document.getElementById('status') && document.getElementById('status').textContent")
-                tk.ok("%s (%s)" % (mita, mika), False, "sivu: %r; konsoli: %s" % (st, cdp.log[-5:]))
+                tk.ok("selain: " + mita, False, "sivu: %r; konsoli: %s" % (st, cdp.log[-5:]))
                 return False
 
-            def klikkaa(sel):
+            def klikkaa(cdp, sel):
                 cdp.call("Runtime.evaluate", expression="document.querySelector(%s).click()" % json.dumps(sel),
                          userGesture=True)
 
-            def tila():
-                return cdp.js("document.getElementById('status').textContent") or ""
+            tila = lambda cdp: cdp.js("document.getElementById('status').textContent") or ""
+            maara = "document.querySelectorAll('#creds li').length"
 
-            if not odota("document.getElementById('enrollname') && "
-                         "document.getElementById('enrollname').textContent == %s" % json.dumps(nimi),
-                         "sivu näyttää kutsun nimen"):
+            # kutsu: tämän laitteen avain, ei dialogeja
+            a = sivu()
+            a.call("Page.navigate", url=pohja + "#invite=" + koodi)
+            if not odota(a, "document.getElementById('enrollname').textContent == 'cora'", "kutsun nimi sivulla"):
                 return
-            tk.ok("selain (%s): kutsun nimi sivulla" % mika, True)
-            cdp.js("document.getElementById('enrolllabel').value = 'Työläppäri ' + 'ä'.repeat(40)")
-            klikkaa('#enroll button.main')
-            if odota("document.getElementById('status').textContent.includes('is made')", "tili luotu"):
-                tk.ok("selain (%s): tili luotu passkeylla tällä laitteella" % mika, True, tila())
-                tk.ok("selain (%s): PRF-tieto" % mika, ("PRF" in tila()) == prf, tila())
-                tk.ok("selain (%s): kutsu pois osoitteesta" % mika, "invite" not in cdp.js("location.href"))
-            creds = cdp.call("WebAuthn.getCredentials", authenticatorId=sisa)["credentials"]
-            tk.ok("selain (%s): passkey sisäisessä autentikaattorissa, rp localhost" % mika,
-                  len(creds) == 1 and creds[0].get("rpId") == RP and creds[0].get("isResidentCredential"), creds)
-            odota("document.querySelectorAll('#creds li').length == 1", "lista: yksi passkey")
-            # evästeet pois: kirjautuminen passkeylla
-            cdp.call("Network.clearBrowserCookies")
-            cdp.call("Page.navigate", url="http://localhost:%d/" % self.httpportti)
-            odota("!document.getElementById('signin').hidden", "kirjautumissivu")
-            klikkaa('#signin button.main')
-            if odota("document.getElementById('status').textContent.startsWith('Signed in as %s')" % nimi,
-                     "kirjautuminen"):
-                tk.ok("selain (%s): kirjautuminen evästeittä passkeylla" % mika, True)
-            # toinen passkey turva-avaimeen
-            ulko = cdp.call("WebAuthn.addVirtualAuthenticator", options={
-                "protocol": "ctap2", "ctap2Version": "ctap2_1", "transport": "usb",
-                "hasResidentKey": True, "hasUserVerification": True, "isUserVerified": True,
-                "hasPrf": prf, "automaticPresenceSimulation": True})["authenticatorId"]
-            cdp.js("document.getElementById('addlabel').value = 'avain'")
-            klikkaa('#account button[data-hint="security-key"]')
-            if odota("document.querySelectorAll('#creds li').length == 2", "toinen passkey"):
-                tk.ok("selain (%s): toinen passkey turva-avaimeen" % mika, True)
-            c2 = cdp.call("WebAuthn.getCredentials", authenticatorId=ulko)["credentials"]
-            tk.ok("selain (%s): passkey usb-autentikaattorissa" % mika, len(c2) == 1, c2)
-            # sama laite uudelleen: excludeCredentials estää
-            klikkaa('#account button[data-op="add"][data-hint=""]')
-            odota("document.getElementById('status').className == 'bad'", "sama laite uudelleen estetään", 30)
-            tk.ok("selain (%s): sama laite uudelleen estetään" % mika,
-                  cdp.js("document.querySelectorAll('#creds li').length") == 2, tila())
-            # asuser selaimen istunnolla
-            ev = cdp.call("Network.getCookies", urls=["http://localhost:%d/" % self.httpportti])["cookies"]
+            a.js("document.getElementById('enrolllabel').value = 'Työläppäri ' + 'ä'.repeat(40)")
+            klikkaa(a, '#enrollbutton')
+            if odota(a, "document.getElementById('status').textContent.includes('is made')", "tili luotu"):
+                tk.ok("selain: tili luotu tämän laitteen avaimella", True)
+                tk.ok("selain: kutsu pois osoitteesta", "invite" not in a.js("location.href"))
+            odota(a, maara + " == 1 && document.querySelector('#creds li').dataset.kind == 'device'",
+                  "lista: yksi laiteavain")
+            # evästeet pois: avain kirjaa sisään ilman painallusta
+            a.call("Network.clearBrowserCookies")
+            a.call("Page.navigate", url=pohja)
+            if odota(a, "document.getElementById('status').textContent.startsWith('Signed in as cora')",
+                     "automaattinen kirjautuminen"):
+                tk.ok("selain: evästeittä kirjautuminen laiteavaimella, ei dialogeja", True)
+            ev = a.call("Network.getCookies", urls=[pohja])["cookies"]
             tok = [c["value"] for c in ev if c["name"] == "p2session"]
-            tk.ok("selain (%s): istuntoeväste SameSite=Strict" % mika,
+            tk.ok("selain: istuntoeväste SameSite=Strict",
                   len(tok) == 1 and [c for c in ev if c["name"] == "p2session"][0].get("sameSite") == "Strict", ev)
             if tok:
                 t = self.aja("auth/asuser cat /dev/user", stdin=(tok[0] + "\n").encode(), aikaraja=60)
-                tk.ok("selain (%s): asuser selaimen istunnolla -> %s" % (mika, nimi), t.stdout.strip() == nimi, t)
-            # poisto
-            cdp.call("Runtime.evaluate", expression="Array.from(document.querySelectorAll('#creds li'))"
-                     ".find((li) => li.textContent.includes('avain')).querySelector('button').click()",
-                     userGesture=True)
-            if odota("document.querySelectorAll('#creds li').length == 1", "poisto"):
-                tk.ok("selain (%s): passkey poistettu" % mika, True)
-            tk.ok("selain (%s): sivulla ei virheitä" % mika, not any("EXCEPTION" in x for x in cdp.log), cdp.log)
-            # kirjautuminen jäljellä olevalla toimii edelleen (turva-avain irrotettu)
-            cdp.call("WebAuthn.removeVirtualAuthenticator", authenticatorId=ulko)
-            cdp.call("Network.clearBrowserCookies")
-            cdp.call("Page.navigate", url="http://localhost:%d/" % self.httpportti)
-            odota("!document.getElementById('signin').hidden", "kirjautumissivu 2")
-            klikkaa('#signin button.main')
-            ok1 = odota("document.getElementById('status').textContent.startsWith('Signed in as')", "kirjautuminen 2")
-            if ok1:
-                tk.ok("selain (%s): kirjautuminen jäljellä olevalla passkeylla" % mika, True)
+                tk.ok("selain: asuser selaimen istunnolla -> cora", t.stdout.strip() == "cora", t)
+
+            # toinen laite pariutuksella
+            a.call("Runtime.evaluate", expression="document.querySelector('#account details').open = true")
+            klikkaa(a, '#pairnew')
+            if odota(a, "document.getElementById('pairlink').textContent.includes('#pair=')", "pariutuslinkki"):
+                linkki = a.js("document.getElementById('pairlink').textContent")
+                b = sivu()
+                b.call("Page.navigate", url=linkki)
+                if odota(b, "document.getElementById('pairconfirm').textContent.length == 6", "uusi laite: luku") and \
+                        odota(a, "!document.getElementById('pairapprove').hidden", "tilin laite: luku"):
+                    tk.ok("selain: sama 6-numeroinen luku molemmissa", b.js(
+                        "document.getElementById('pairconfirm').textContent") == a.js(
+                        "document.getElementById('pairnumber').textContent"))
+                    klikkaa(a, '#pairyes')
+                    if odota(b, "document.getElementById('status').textContent.includes('is added to cora')",
+                             "uusi laite lisätty"):
+                        tk.ok("selain: toinen laite pariutettu ja kirjautunut", True)
+                    if odota(a, maara + " == 2", "tilin laite: kaksi laitetta"):
+                        tk.ok("selain: tilin laitteella kaksi laiteavainta", True)
+                    b.call("Network.clearBrowserCookies")
+                    b.call("Page.navigate", url=pohja)
+                    if odota(b, "document.getElementById('status').textContent.startsWith('Signed in as cora')",
+                             "uusi laite kirjautuu"):
+                        tk.ok("selain: pariutettu laite kirjautuu omalla avaimellaan", True)
+
+            # siirtymä: passkey-tilin kirjautuminen lisää laiteavaimen
+            g = sivu()
+            g.call("WebAuthn.enable", enableUI=False)
+            aut = g.call("WebAuthn.addVirtualAuthenticator", options={
+                "protocol": "ctap2", "ctap2Version": "ctap2_1", "transport": "internal",
+                "hasResidentKey": True, "hasUserVerification": True, "isUserVerified": True,
+                "automaticPresenceSimulation": True})["authenticatorId"]
+            g.call("WebAuthn.addCredential", authenticatorId=aut, credential={
+                "credentialId": base64.b64encode(gina.rawid).decode(), "isResidentCredential": True,
+                "rpId": RP, "userHandle": base64.b64encode(unb64u(kahva)).decode(), "signCount": 0,
+                "privateKey": base64.b64encode(gina.key.private_bytes(
+                    serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+                    serialization.NoEncryption())).decode()})
+            g.call("Page.navigate", url=pohja)
+            if odota(g, "!document.getElementById('signin').hidden", "kirjautumissivu"):
+                g.call("Runtime.evaluate", expression="document.getElementById('passkey').open = true")
+                klikkaa(g, '#signin button[data-op="login"][data-hint=""]')
+                if odota(g, "document.getElementById('status').textContent.includes(\"this device's key is kept\")",
+                         "passkey-kirjautuminen ja laiteavain"):
+                    tk.ok("selain: passkey-kirjautuminen lisää laiteavaimen", True)
+                odota(g, maara + " == 2", "ginalla passkey ja laiteavain")
+                g.call("Network.clearBrowserCookies")
+                g.call("Page.navigate", url=pohja)
+                if odota(g, "document.getElementById('status').textContent.startsWith('Signed in as gina')",
+                         "gina kirjautuu laiteavaimella"):
+                    tk.ok("selain: siirtynyt tili kirjautuu laiteavaimella", True)
+            for c in sivut:
+                tk.ok("selain: sivulla ei virheitä", not any("EXCEPTION" in x for x in c.log), c.log)
         finally:
             chrome.kill()
             chrome.wait()
@@ -862,8 +1104,8 @@ class Testi:
             self.palvelut()
             self.protokolla()
             self.asuser()
-            for prf in (True, False):
-                self.selain(prf)
+            self.laiteavaimet()
+            self.selain()
         except (vm9.VirheVM, cpuvieras.Siirtovirhe, cpuvieras.Aikaraja) as e:
             self.tk.ok("ajo keskeytyi", False, e)
         finally:

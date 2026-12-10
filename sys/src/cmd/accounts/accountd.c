@@ -35,6 +35,30 @@
  *	pair wait KEY			<- ok claimed | approved | gone
  *	challenge pairadd KEY		<- challenge C NAME HANDLE [ID...]	(once approved)
  *	pair add KEY ID AUTH CLIENT LABEL	<- ok TOKEN NAME EXPIRES	(one passkey, then done)
+ * Laiteavaimet (#107; devkey.c): SPKI on laitteen julkinen avain, SIG sen
+ * allekirjoitus rivistä "plan2001-device-v1 PURPOSE ORIGIN C", ORIGIN
+ * sivun alkuperä (yksi -o:sta).  Avaimen tietue on DIR/creds/HASH
+ * (kind device), HASH julkisen pisteen hash.  Passkey-pyynnöt pysyvät
+ * siirtymän ajan: passkeylla kirjautunut sivu lisää laiteavaimen (dadd).
+ *	challenge denroll INVITE		<- challenge C NAME	(PURPOSE enroll)
+ *	denroll INVITE SPKI SIG ORIGIN LABEL	<- ok TOKEN NAME EXPIRES
+ *	challenge dlogin			<- challenge C		(login)
+ *	dlogin SPKI SIG ORIGIN			<- ok TOKEN NAME EXPIRES
+ *	challenge dadd TOKEN			<- challenge C		(add; tuore istunto)
+ *	dadd TOKEN SPKI SIG ORIGIN LABEL	<- ok HASH
+ *	pair dapprove TOKEN CODE SPKI SIG ORIGIN	<- ok	(challenge pair; pair)
+ *	pair dadd KEY SPKI SIG ORIGIN LABEL	<- ok TOKEN NAME EXPIRES	(challenge pairadd; pairadd)
+ * Palautus (#107): host ownerin recover antaa koodin (Room välittää sen
+ * jaetun huoneen jäsenelle); koodilla uusi laite liitetään odottavana,
+ * ja -w sekunnin (24 h) kuluttua se jää tilin ainoaksi: kaikki muut
+ * passkeyt ja laiteavaimet poistetaan ja istunnot päättyvät.  Tilin mikä
+ * tahansa laite tai host owner voi perua sitä ennen.
+ *	challenge drecover CODE			<- challenge C NAME	(recover)
+ *	drecover CODE SPKI SIG ORIGIN LABEL	<- ok pending DUE
+ *	recovery TOKEN				<- ok none | ok open BY EXPIRES | ok pending BY DUE
+ *	recovery cancel TOKEN			<- ok
+ * Tapahtumat Roomin ilmoituksille, rivi kukin DIR/events:iin: TIME
+ * recover-start|recover-cancel|recover-done|pair-done NAME [BY].
  * CODE travels in the URL's fragment of a QR code; it gives nothing
  * without the approval on the account's device, where the person checks
  * that both show the same 6-digit CONFIRM.  CODE and KEY are 32 random
@@ -62,6 +86,8 @@
  *	disable NAME | enable NAME | groups NAME | group NAME +GROUP|-GROUP
  *	rename NAME NEWNAME		(the same user: uid, files, groups, passkeys; a new name and home)
  *	sessions | logout NAME
+ *	recover NAME BY TTL		<- ok CODE	(BY: aloittaja tai -; yksi kerrallaan tilille)
+ *	unrecover NAME | recoveries	(NAME BY open|pending EXPIRES|DUE rivi kukin)
  *	session TOKEN			<- ok NAME EXPIRES	(the session's active account;
  *					aux/ethernetd's network permission, no key)
  *	asuser TOKEN			<- ok NAME DOM KEY	(auth/asuser's: the
@@ -85,7 +111,7 @@
  *
  *	auth/accountd -r rpid -o origin [-o origin]... -d authdom -c fscons
  *		[-D dir] [-k keys] [-u usr] [-a users] [-g group]... [-s srvname]
- *		[-t ttl] [-R recent] [-l]
+ *		[-t ttl] [-R recent] [-w recoverwait] [-l]
  */
 #include <u.h>
 #include <libc.h>
@@ -96,6 +122,7 @@
 #include <thread.h>
 #include <webauthn.h>
 #include "conn.h"
+#include "devkey.h"
 
 enum {
 	Stack	= 64*1024,
@@ -110,7 +137,7 @@ enum {
 	Maxchals	= 1024,	/* challenges kept for another connection */
 };
 
-enum { Cnone, Clogin, Cenroll, Cadd, Cpair, Cpairadd };
+enum { Cnone, Clogin, Cenroll, Cadd, Cpair, Cpairadd, Cdenroll, Cdlogin, Cdadd, Cdrecover };
 
 /* a device pairing's states: made, claimed by the new device, approved, its passkey being made, done */
 enum { Pwait, Pclaimed, Papproved, Padding, Pdone };
@@ -197,6 +224,7 @@ static char *allowed[32];
 static int nallowed;
 static long ttl = 7*24*60*60;
 static long recent = 10*60;
+static long recwait = 24*60*60;	/* palautuksen viive (-w) */
 static int logerr;
 static char hostowner[64];
 
@@ -986,6 +1014,34 @@ credtext(char *name, char *id, uchar pub[WApub], ulong count, char *lab, int fla
 		name, id, pb, count, lab, flags, created, last);
 }
 
+/* laiteavaimen tietue; pending: palautuksen odottava laite */
+static char*
+devtext(char *name, uchar pub[Dkpub], char *lab, long created, long last, int pending)
+{
+	char pb[128];
+
+	wab64uenc(pb, sizeof pb, pub, Dkpub);
+	return smprint("name %s\nkind device\npubkey %s\nlabel %s\ncreated %ld\nlast %ld\n%s",
+		name, pb, lab, created, last, pending ? "state pending\n" : "");
+}
+
+static int
+isdevice(Attr *a)
+{
+	char *v;
+
+	return (v = aval(a, "kind")) != nil && strcmp(v, "device") == 0;
+}
+
+static int
+ispending(Attr *a)
+{
+	char *v;
+
+	return (v = aval(a, "state")) != nil && strcmp(v, "pending") == 0;
+}
+
+/* tilin käytössä olevat passkeyt ja laiteavaimet (ei palautuksen odottavaa) */
 static int
 countcreds(char *name)
 {
@@ -1004,7 +1060,7 @@ countcreds(char *name)
 		for(i = 0; i < n; i++){
 			if((a = cred(d[i].name)) == nil)
 				continue;
-			if((v = aval(a, "name")) != nil && strcmp(v, name) == 0)
+			if((v = aval(a, "name")) != nil && strcmp(v, name) == 0 && !ispending(a))
 				c++;
 			freeattrs(a);
 		}
@@ -1213,32 +1269,27 @@ ceremony(Conn *c, Req *r, char *id, char *auth, char *client, char *sig, char *t
 	return nil;
 }
 
-/* enroll INVITE ID AUTH CLIENT LABEL: a new account and its first passkey */
+/*
+ * a new account by the invitation code and its first credential, whose
+ * record text(name, arg) gives and hash credh names: under one lock, in
+ * order, its record (pending), keyfs entry, the file server's user,
+ * groups, the credential, the record active, the invitation used up; a
+ * session in tok (enroll's and denroll's)
+ */
 static char*
-enroll(Conn *c, char **f, char *tok, int ntok, char **namep, long *expires)
+mkaccount(Conn *c, char *code, char *credh, char *(*text)(char*, void*), void *arg,
+	char *tok, int ntok, char **namep, long *expires)
 {
-	char ih[40], *why, *name, *lab, *p, *s, *gs, *g[32];
+	char ih[40], *why, *name, *p, *s, *gs, *g[32];
 	int ng, i, pending, keymade, nundo, made;
 	Attr *inv, *acct;
-	Req *r;
-
-	adoptchal(c, f[4], "webauthn.create");
-	if((why = takechal(c, Cenroll, nil)) != nil)
-		return why;
-	if((lab = label(f[5])) == nil)
-		return "bad label";
-	r = mallocz(sizeof *r, 1);
-	if((why = ceremony(c, r, f[2], f[3], f[4], nil, "webauthn.create", 1)) != nil){
-		free(r);
-		return why;
-	}
 
 	qlock(&statelk);
 	name = nil;
 	acct = nil;
 	gs = nil;
 	nundo = 0;
-	if((inv = invitation(f[1], ih, &why)) == nil)
+	if((inv = invitation(code, ih, &why)) == nil)
 		goto out;
 	if(c->bound == nil || strcmp(c->bound, ih) != 0){
 		why = "not this invitation's challenge";
@@ -1247,7 +1298,7 @@ enroll(Conn *c, char **f, char *tok, int ntok, char **namep, long *expires)
 	name = strdup(aval(inv, "name"));
 	if((why = newnameok(name, &pending)) != nil)
 		goto out;
-	p = pathf("%s/creds/%s", dir, r->idh);
+	p = pathf("%s/creds/%s", dir, credh);
 	if(exists(p)){
 		free(p);
 		why = "the passkey is known";
@@ -1295,8 +1346,8 @@ enroll(Conn *c, char **f, char *tok, int ntok, char **namep, long *expires)
 		if(!made)
 			g[nundo] = nil;	/* it was in it: it stays */
 	}
-	p = pathf("%s/creds/%s", dir, r->idh);
-	s = credtext(name, f[2], r->w.pub, r->w.count, lab, r->w.flags, time(0), 0);
+	p = pathf("%s/creds/%s", dir, credh);
+	s = text(name, arg);
 	i = writefile(p, 1, s);
 	free(s);
 	free(p);
@@ -1311,7 +1362,7 @@ enroll(Conn *c, char **f, char *tok, int ntok, char **namep, long *expires)
 	free(s);
 	free(p);
 	if(i < 0){
-		p = pathf("%s/creds/%s", dir, r->idh);
+		p = pathf("%s/creds/%s", dir, credh);
 		remove(p);
 		free(p);
 		why = "can not keep the account";
@@ -1321,8 +1372,8 @@ enroll(Conn *c, char **f, char *tok, int ntok, char **namep, long *expires)
 	if(remove(p) < 0)
 		alog("enroll %s: the invitation %s not removed: %r", name, ih);
 	free(p);
-	alog("enroll %s: done, passkey %s", name, r->idh);
-	newsession(name, r->idh, tok, ntok, expires);
+	alog("enroll %s: done, key %s", name, credh);
+	newsession(name, credh, tok, ntok, expires);
 	*namep = name;
 	name = nil;
 	why = nil;
@@ -1342,6 +1393,41 @@ out:
 	freeattrs(acct);
 	free(gs);
 	free(name);
+	return why;
+}
+
+/* passkeyn tietue mkaccountille: arg { Req*, ID, LABEL } */
+static char*
+pktext(char *name, void *arg)
+{
+	void **v;
+	Req *r;
+
+	v = arg;
+	r = v[0];
+	return credtext(name, v[1], r->w.pub, r->w.count, v[2], r->w.flags, time(0), 0);
+}
+
+/* enroll INVITE ID AUTH CLIENT LABEL: a new account and its first passkey */
+static char*
+enroll(Conn *c, char **f, char *tok, int ntok, char **namep, long *expires)
+{
+	char *why, *lab;
+	void *arg[3];
+	Req *r;
+
+	adoptchal(c, f[4], "webauthn.create");
+	if((why = takechal(c, Cenroll, nil)) != nil)
+		return why;
+	if((lab = label(f[5])) == nil)
+		return "bad label";
+	r = mallocz(sizeof *r, 1);
+	if((why = ceremony(c, r, f[2], f[3], f[4], nil, "webauthn.create", 1)) == nil){
+		arg[0] = r;
+		arg[1] = f[2];
+		arg[2] = lab;
+		why = mkaccount(c, f[1], r->idh, pktext, arg, tok, ntok, namep, expires);
+	}
 	free(r);
 	return why;
 }
@@ -1491,6 +1577,541 @@ struct List
 	int	n;
 };
 
+/* laiteavaimet ja palautus (#107) */
+
+static char	*attrtext(Attr*, char*, char*);
+static void	eachfile(char*, void (*)(char*, Attr*, void*), void*);
+
+static QLock evlk;
+
+/* tapahtuma Roomille: rivi "TIME EVENT NAME [BY]" DIR/events:iin */
+static void
+event(char *fmt, ...)
+{
+	char buf[256], *p;
+	va_list arg;
+	int fd;
+
+	va_start(arg, fmt);
+	vsnprint(buf, sizeof buf, fmt, arg);
+	va_end(arg);
+	p = pathf("%s/events", dir);
+	qlock(&evlk);
+	if((fd = open(p, OWRITE)) < 0)
+		fd = create(p, OWRITE, 0600);
+	if(fd >= 0){
+		seek(fd, 0, 2);
+		if(fprint(fd, "%ld %s\n", time(0), buf) < 0)
+			alog("events: %r");
+		close(fd);
+	}else
+		alog("events: %r");
+	qunlock(&evlk);
+	free(p);
+}
+
+/* laiteavainpyynnön haaste: ei kopiota muille yhteyksille (sivu pysyy samassa yhteydessä) */
+static void
+dkchal(Conn *c, int op, char *bound)
+{
+	wachallenge(c->chal, sizeof c->chal);
+	c->op = op;
+	c->expires = time(0) + Chaltime;
+	free(c->bound);
+	c->bound = bound != nil ? strdup(bound) : nil;
+	c->handle[0] = 0;
+	c->adopted = 0;
+}
+
+/*
+ * laiteavaimen allekirjoitus tämän yhteyden haasteesta (takechal jo
+ * tehty): alkuperä yksi -o:sta, avain pub:iin ja sen hash h:hon
+ */
+static char*
+dksig(Conn *c, char *purpose, char *spki, char *sig, char *origin, uchar pub[Dkpub], char *h)
+{
+	char *msg, *why;
+	int i;
+
+	for(i = 0; i < norigins; i++)
+		if(strcmp(origins[i], origin) == 0)
+			break;
+	if(i == norigins)
+		return "bad origin";
+	if(dkpub(spki, pub) < 0)
+		return "bad public key";
+	hashname(h, pub, Dkpub);
+	msg = smprint("plan2001-device-v1 %s %s %s", purpose, origin, c->chal);
+	why = dkverify(pub, msg, sig);
+	free(msg);
+	return why;
+}
+
+/*
+ * käytössä olevan laiteavaimen h (pub) tili *namep:iin (malloc) ja
+ * viimeinen käyttö talteen (statelk held)
+ */
+static char*
+devkeyof(char *h, uchar pub[Dkpub], char **namep)
+{
+	uchar kp[Dkpub];
+	char t[16], *v, *p, *s, *name;
+	Attr *cr;
+
+	*namep = nil;
+	if((cr = cred(h)) == nil || !isdevice(cr) || (v = aval(cr, "pubkey")) == nil
+	|| wab64udec(v, kp, sizeof kp) != Dkpub || memcmp(kp, pub, Dkpub) != 0 || aval(cr, "name") == nil){
+		freeattrs(cr);
+		return "no such device key";
+	}
+	if(ispending(cr)){
+		freeattrs(cr);
+		return "the recovery is not done yet";
+	}
+	name = strdup(aval(cr, "name"));
+	if(!accountactive(name) || !keyenabled(name)){
+		freeattrs(cr);
+		free(name);
+		return "the account is not enabled";
+	}
+	snprint(t, sizeof t, "%ld", time(0));
+	p = pathf("%s/creds/%s", dir, h);
+	s = attrtext(cr, "last", t);
+	if(writefile(p, 0, s) < 0)
+		alog("device key %s: last use not kept: %r", h);
+	free(s);
+	free(p);
+	freeattrs(cr);
+	*namep = name;
+	return nil;
+}
+
+/* laiteavaimen tietue mkaccountille: arg { pub, LABEL } */
+static char*
+dktext(char *name, void *arg)
+{
+	void **v;
+
+	v = arg;
+	return devtext(name, v[0], v[1], time(0), 0, 0);
+}
+
+/* denroll INVITE SPKI SIG ORIGIN LABEL: uusi tili ja sen ensimmäinen laiteavain */
+static char*
+denroll(Conn *c, char **f, char *tok, int ntok, char **namep, long *expires)
+{
+	uchar pub[Dkpub];
+	char h[40], *why, *lab;
+	void *arg[2];
+
+	if((why = takechal(c, Cdenroll, nil)) != nil)
+		return why;
+	if((lab = label(f[5])) == nil)
+		return "bad label";
+	if((why = dksig(c, "enroll", f[2], f[3], f[4], pub, h)) != nil)
+		return why;
+	arg[0] = pub;
+	arg[1] = lab;
+	return mkaccount(c, f[1], h, dktext, arg, tok, ntok, namep, expires);
+}
+
+/* dlogin SPKI SIG ORIGIN: istunto laiteavaimen tilille */
+static char*
+dlogin(Conn *c, char **f, char *tok, int ntok, char **namep, long *expires)
+{
+	uchar pub[Dkpub];
+	char h[40], *why, *name;
+
+	if((why = takechal(c, Cdlogin, nil)) != nil)
+		return why;
+	if((why = dksig(c, "login", f[1], f[2], f[3], pub, h)) != nil)
+		return why;
+	qlock(&statelk);
+	why = devkeyof(h, pub, &name);
+	qunlock(&statelk);
+	if(why != nil)
+		return why;
+	newsession(name, h, tok, ntok, expires);
+	*namep = name;
+	return nil;
+}
+
+/* dadd TOKEN SPKI SIG ORIGIN LABEL: laiteavain istunnon tilille (passkeysta siirtymä) */
+static char*
+dadd(Conn *c, char **f, char *idh)
+{
+	uchar pub[Dkpub];
+	char *why, *name, *lab, *p, *s;
+	long created;
+	int i;
+
+	if((name = findsession(f[1], &created, nil)) == nil){
+		takechal(c, Cdadd, nil);
+		return "no such session";
+	}
+	lab = label(f[5]);
+	why = takechal(c, Cdadd, name);
+	if(why == nil && created + recent < time(0))
+		why = "sign in again first";
+	if(why == nil && lab == nil)
+		why = "bad label";
+	if(why == nil)
+		why = dksig(c, "add", f[2], f[3], f[4], pub, idh);
+	if(why != nil){
+		free(name);
+		return why;
+	}
+	qlock(&statelk);
+	if(countcreds(name) >= Maxcreds)
+		why = "too many passkeys";
+	else{
+		p = pathf("%s/creds/%s", dir, idh);
+		s = devtext(name, pub, lab, time(0), 0, 0);
+		i = writefile(p, 1, s);
+		free(s);
+		free(p);
+		if(i < 0)
+			why = "the device key is known";
+	}
+	qunlock(&statelk);
+	if(why == nil)
+		alog("add %s: device key %s", name, idh);
+	free(name);
+	return why;
+}
+
+/* palautukset: DIR/recover/NAME (by, code (hash), expires, created; liitetyn laitteen cred ja due) */
+
+static Attr*
+recovery(char *name)
+{
+	Attr *a;
+	char *p;
+
+	if(!nameform(name))
+		return nil;
+	p = pathf("%s/recover/%s", dir, name);
+	a = readattrs(p);
+	free(p);
+	return a;
+}
+
+static void
+rmrecovery(char *name)
+{
+	char *p;
+
+	p = pathf("%s/recover/%s", dir, name);
+	remove(p);
+	free(p);
+}
+
+static void
+matchcode(char *name, Attr *a, void *arg)
+{
+	void **v;
+	char *c;
+
+	v = arg;
+	if(v[1] == nil && (c = aval(a, "code")) != nil && strlen(c) == 32 && tsmemcmp((uchar*)c, v[0], 32) == 0)
+		v[1] = strdup(name);
+}
+
+/*
+ * avoimen (ei vielä liitettyä, voimassa olevaa) palautuksen koodilla:
+ * sen tili (malloc) ja tietue; koodin hash h:hon (statelk held)
+ */
+static Attr*
+recoverycode(char *code, char *h, char **namep, char **why)
+{
+	void *arg[2];
+	Attr *a;
+	char *e;
+
+	*namep = nil;
+	*why = "no such recovery";
+	if(!wab64uok(code, 40, 48))
+		return nil;
+	hashname(h, (uchar*)code, strlen(code));
+	arg[0] = h;
+	arg[1] = nil;
+	eachfile("recover", matchcode, arg);
+	if(arg[1] == nil)
+		return nil;
+	if((a = recovery(arg[1])) == nil || aval(a, "cred") != nil
+	|| (e = aval(a, "expires")) == nil || strtol(e, nil, 10) <= time(0)){
+		freeattrs(a);
+		free(arg[1]);
+		return nil;
+	}
+	*namep = arg[1];
+	*why = nil;
+	return a;
+}
+
+/* recover NAME BY TTL: palautuskoodi code:en (statelk held) */
+static char*
+mkrecovery(char **f, char *code, int ncode)
+{
+	char h[40], *p, *s, *t, *v;
+	long secs;
+	Attr *a;
+	int i;
+
+	if(!accountactive(f[1]))
+		return "no such account";
+	if(strcmp(f[2], "-") != 0 && !nameform(f[2]))
+		return "bad name";
+	secs = strtol(f[3], &t, 10);
+	if(*t != 0 || secs < 60 || secs > 7*24*60*60)
+		return "bad time (60 s to 7 days)";
+	if((a = recovery(f[1])) != nil){
+		v = aval(a, "expires");
+		i = aval(a, "cred") != nil || v != nil && strtol(v, nil, 10) > time(0);
+		freeattrs(a);
+		if(i)
+			return "a recovery of the account is open";
+	}
+	newtoken(code, ncode, h);
+	p = pathf("%s/recover/%s", dir, f[1]);
+	s = smprint("by %s\ncode %s\nexpires %ld\ncreated %ld\n", f[2], h, time(0)+secs, time(0));
+	rmrecovery(f[1]);	/* päättynyt avoin pois: uusi tietue kokonaan */
+	i = writefile(p, 1, s);
+	free(s);
+	free(p);
+	if(i < 0)
+		return "can not keep the recovery";
+	alog("recover %s: by %s, code %s", f[1], f[2], h);
+	return nil;
+}
+
+/* drecover CODE SPKI SIG ORIGIN LABEL: uusi laite odottamaan palautusta */
+static char*
+drecover(Conn *c, char **f, long *due)
+{
+	uchar pub[Dkpub];
+	char ch[40], kh[40], *why, *lab, *name, *p, *s, *by;
+	Attr *a;
+	int i;
+
+	ch[0] = 0;
+	if(wab64uok(f[1], 40, 48))
+		hashname(ch, (uchar*)f[1], strlen(f[1]));
+	if((why = takechal(c, Cdrecover, ch[0] ? ch : "-")) != nil)
+		return why;
+	if((lab = label(f[5])) == nil)
+		return "bad label";
+	if((why = dksig(c, "recover", f[2], f[3], f[4], pub, kh)) != nil)
+		return why;
+	qlock(&statelk);
+	if((a = recoverycode(f[1], ch, &name, &why)) == nil)
+		goto out;
+	if(!accountactive(name)){
+		why = "no such account";
+		goto out;
+	}
+	p = pathf("%s/creds/%s", dir, kh);
+	s = devtext(name, pub, lab, time(0), 0, 1);
+	i = writefile(p, 1, s);
+	free(s);
+	free(p);
+	if(i < 0){
+		why = "the device key is known";
+		goto out;
+	}
+	*due = time(0) + recwait;
+	by = aval(a, "by") ? aval(a, "by") : "-";
+	p = pathf("%s/recover/%s", dir, name);
+	s = smprint("by %s\ncode %s\nexpires %s\ncreated %s\ncred %s\ndue %ld\n", by, ch,
+		aval(a, "expires"), aval(a, "created") ? aval(a, "created") : "0", kh, *due);
+	i = writefile(p, 0, s);
+	free(s);
+	free(p);
+	if(i < 0){
+		p = pathf("%s/creds/%s", dir, kh);
+		remove(p);
+		free(p);
+		why = "can not keep the recovery";
+		goto out;
+	}
+	alog("recover %s: device key %s pending until %ld", name, kh, *due);
+	event("recover-start %s %s", name, by);
+out:
+	qunlock(&statelk);
+	freeattrs(a);
+	free(name);
+	return why;
+}
+
+/* tilin palautus peruttu (who perui): odottava laite ja tietue pois (statelk held) */
+static char*
+cancelrecovery(char *name, char *who)
+{
+	Attr *a, *cr;
+	char *h, *p, *v;
+
+	if((a = recovery(name)) == nil)
+		return "no recovery";
+	if((h = aval(a, "cred")) != nil && ishash(h) && (cr = cred(h)) != nil){
+		if(ispending(cr) && (v = aval(cr, "name")) != nil && strcmp(v, name) == 0){
+			p = pathf("%s/creds/%s", dir, h);
+			remove(p);
+			free(p);
+		}
+		freeattrs(cr);
+	}
+	freeattrs(a);
+	rmrecovery(name);
+	alog("recover %s: cancelled by %s", name, who);
+	event("recover-cancel %s %s", name, who);
+	return nil;
+}
+
+/* recovery TOKEN: tilin palautuksen tila (statelk held) */
+static char*
+recoverystate(char *name)
+{
+	Attr *a;
+	char *s, *v;
+
+	if((a = recovery(name)) == nil)
+		return strdup("ok none");
+	if(aval(a, "cred") != nil)
+		s = smprint("ok pending %s %s", aval(a, "by") ? aval(a, "by") : "-", aval(a, "due") ? aval(a, "due") : "0");
+	else if((v = aval(a, "expires")) != nil && strtol(v, nil, 10) > time(0))
+		s = smprint("ok open %s %s", aval(a, "by") ? aval(a, "by") : "-", v);
+	else
+		s = strdup("ok none");
+	freeattrs(a);
+	return s;
+}
+
+static void
+listrecovery(char *name, Attr *a, void *arg)
+{
+	List *l;
+	char *s;
+
+	l = arg;
+	s = smprint("%s\n%s %s %s %s", l->s, name, aval(a, "by") ? aval(a, "by") : "-",
+		aval(a, "cred") != nil ? "pending" : "open",
+		aval(a, aval(a, "cred") != nil ? "due" : "expires") ? aval(a, aval(a, "cred") != nil ? "due" : "expires") : "0");
+	free(l->s);
+	l->s = s;
+}
+
+static void
+rmexcept(char *h, Attr*, void *keep)
+{
+	char *p;
+
+	if(strcmp(h, keep) == 0)
+		return;
+	p = pathf("%s/creds/%s", dir, h);
+	remove(p);
+	free(p);
+}
+
+/* palautus voimaan: vain uusi laite jää, istunnot ja pariutukset päättyvät (statelk held) */
+static void
+finishrecovery(char *name, Attr *a)
+{
+	char *h, *p, *s, *v;
+	Attr *cr, *x, **l;
+	Pair *pr;
+
+	cr = nil;
+	h = aval(a, "cred");
+	if(h == nil || !ishash(h) || (cr = cred(h)) == nil || !ispending(cr)
+	|| (v = aval(cr, "name")) == nil || strcmp(v, name) != 0){
+		freeattrs(cr);
+		rmrecovery(name);
+		alog("recover %s: its device key is gone: dropped", name);
+		return;
+	}
+	eachcred(name, rmexcept, h);
+	/* odottava tila pois: tietue ilman state-riviä */
+	for(l = &cr; (x = *l) != nil; ){
+		if(x->k != nil && strcmp(x->k, "state") == 0){
+			*l = x->next;
+			x->next = nil;
+			freeattrs(x);
+			continue;
+		}
+		l = &x->next;
+	}
+	p = pathf("%s/creds/%s", dir, h);
+	s = attrtext(cr, "", "");
+	if(writefile(p, 0, s) < 0)
+		alog("recover %s: device key %s not made active: %r", name, h);
+	free(s);
+	free(p);
+	freeattrs(cr);
+	endsessions(name, nil);
+	qlock(&pairlk);
+	for(;;){
+		for(pr = pairs; pr != nil; pr = pr->next)
+			if(strcmp(pr->name, name) == 0)
+				break;
+		if(pr == nil)
+			break;
+		droppair(pr);
+	}
+	qunlock(&pairlk);
+	rmrecovery(name);
+	alog("recover %s: done, device key %s", name, h);
+	event("recover-done %s %s", name, aval(a, "by") ? aval(a, "by") : "-");
+}
+
+typedef struct Names Names;
+struct Names
+{
+	char	*n[64];
+	int	nn;
+};
+
+static void
+addname(char *name, Attr*, void *arg)
+{
+	Names *ns;
+
+	ns = arg;
+	if(ns->nn < nelem(ns->n) && nameform(name))
+		ns->n[ns->nn++] = strdup(name);
+}
+
+/* palautukset voimaan ja päättyneet koodit pois, -w:n mukaan tiheimmillään sekunnin välein */
+static void
+recoverproc(void*)
+{
+	Names ns;
+	Attr *a;
+	char *v;
+	long now;
+	int i;
+
+	threadsetname("accountd recover");
+	for(;;){
+		sleep(recwait >= 24*60 ? 60*1000 : recwait*1000/24 + 1000);
+		qlock(&statelk);
+		ns.nn = 0;
+		eachfile("recover", addname, &ns);
+		now = time(0);
+		for(i = 0; i < ns.nn; i++){
+			if((a = recovery(ns.n[i])) != nil){
+				if(aval(a, "cred") != nil){
+					if((v = aval(a, "due")) != nil && strtol(v, nil, 10) <= now)
+						finishrecovery(ns.n[i], a);
+				}else if((v = aval(a, "expires")) == nil || strtol(v, nil, 10) <= now)
+					rmrecovery(ns.n[i]);
+				freeattrs(a);
+			}
+			free(ns.n[i]);
+		}
+		qunlock(&statelk);
+	}
+}
+
 static void
 listone(char *h, Attr *a, void *arg)
 {
@@ -1500,11 +2121,13 @@ listone(char *h, Attr *a, void *arg)
 	l = arg;
 	if(l->n >= Maxcreds)
 		return;
-	s = smprint("%s\n%s %s %s %s %s %s", l->s, h, aval(a, "name"),
+	/* viimeisenä tyyppi: passkey, device tai pending (palautuksen odottava laite) */
+	s = smprint("%s\n%s %s %s %s %s %s %s", l->s, h, aval(a, "name"),
 		aval(a, "label") ? aval(a, "label") : "-",
 		aval(a, "created") ? aval(a, "created") : "0",
 		aval(a, "last") ? aval(a, "last") : "0",
-		aval(a, "flags") ? aval(a, "flags") : "0");
+		aval(a, "flags") ? aval(a, "flags") : "0",
+		ispending(a) ? "pending" : isdevice(a) ? "device" : "passkey");
 	free(l->s);
 	l->s = s;
 	l->n++;
@@ -1565,6 +2188,10 @@ revokecred(char *name, char *h, int lastok)
 		freeattrs(a);
 		return "no such passkey";
 	}
+	if(!lastok && ispending(a)){
+		freeattrs(a);
+		return "a pending recovery: cancel it instead";
+	}
 	freeattrs(a);
 	if(!lastok && countcreds(name) <= 1)
 		return "it is the account's last passkey";
@@ -1611,8 +2238,8 @@ reply(Conn *c, char *fmt, ...)
 static char*
 pairreq(Conn *c, char **f, int nf)
 {
-	char code[64], key[64], h[40], tok[64], conf[8], *name, *who, *why, *s, *p0, *lab;
-	uchar b[4];
+	char code[64], key[64], h[40], dh[40], tok[64], conf[8], *name, *who, *why, *s, *p0, *lab;
+	uchar b[4], pub[Dkpub];
 	long expires;
 	Attr *acct;
 	List ids;
@@ -1879,10 +2506,99 @@ pairreq(Conn *c, char **f, int nf)
 		if(why == nil){
 			newsession(name, r->idh, tok, sizeof tok, &expires);
 			alog("pair %s: passkey %s added", name, r->idh);
+			event("pair-done %s", name);
 			reply(c, "ok %s %s %ld", tok, name, expires);
 			memset(tok, 0, sizeof tok);
 		}
 		free(r);
+		free(name);
+		return why;
+	}
+	if(nf == 7 && strcmp(f[1], "dapprove") == 0){
+		/* pair dapprove TOKEN CODE SPKI SIG ORIGIN: tilin laiteavaimella, nyt */
+		name = findsession(f[2], nil, nil);
+		qlock(&pairlk);
+		if(name != nil && (p = findpair(f[3])) != nil && strcmp(p->name, name) == 0 && p->state == Pclaimed)
+			strecpy(h, h+sizeof h, p->h);
+		qunlock(&pairlk);
+		why = takechal(c, Cpair, h[0] ? h : "-");
+		if(name == nil)
+			why = "no such session";
+		else if(why == nil && h[0] == 0)
+			why = "no such pairing";
+		if(why == nil)
+			why = dksig(c, "pair", f[4], f[5], f[6], pub, dh);
+		if(why == nil){
+			qlock(&statelk);
+			why = devkeyof(dh, pub, &who);
+			qunlock(&statelk);
+			if(why == nil && strcmp(who, name) != 0)
+				why = "not this account's device key";
+		}
+		if(why == nil){
+			qlock(&pairlk);
+			if((p = findpair(f[3])) != nil && strcmp(p->h, h) == 0 && p->state == Pclaimed)
+				p->state = Papproved;
+			else
+				why = "the pairing has ended";
+			qunlock(&pairlk);
+		}
+		if(why == nil){
+			alog("pair %s: approved by device key %s", name, dh);
+			reply(c, "ok");
+		}
+		free(who);
+		free(name);
+		return why;
+	}
+	if(nf == 7 && strcmp(f[1], "dadd") == 0){
+		/* pair dadd KEY SPKI SIG ORIGIN LABEL: yksi hyväksyntä, yksi laiteavain */
+		qlock(&pairlk);
+		if((p = findpairkey(f[2])) != nil && p->state == Papproved){
+			p->state = Padding;
+			strecpy(h, h+sizeof h, p->h);
+			name = strdup(p->name);
+		}
+		qunlock(&pairlk);
+		why = takechal(c, Cpairadd, h[0] ? h : "-");
+		if(why == nil && name == nil)
+			why = "no such pairing";
+		lab = label(f[6]);
+		if(why == nil && lab == nil)
+			why = "bad label";
+		if(why == nil)
+			why = dksig(c, "pairadd", f[3], f[4], f[5], pub, dh);
+		if(why == nil){
+			qlock(&statelk);
+			if(!accountactive(name) || !keyenabled(name))
+				why = "the account is not enabled";
+			else if(countcreds(name) >= Maxcreds)
+				why = "too many passkeys";
+			else{
+				p0 = pathf("%s/creds/%s", dir, dh);
+				s = devtext(name, pub, lab, time(0), 0, 0);
+				i = writefile(p0, 1, s);
+				free(s);
+				free(p0);
+				if(i < 0)
+					why = "the device key is known";
+			}
+			qunlock(&statelk);
+		}
+		if(name != nil){
+			/* valmis, tai uusi laite voi yrittää uudelleen pariutuksen aikana */
+			qlock(&pairlk);
+			if((p = findpairkey(f[2])) != nil && p->state == Padding)
+				p->state = why == nil ? Pdone : Papproved;
+			qunlock(&pairlk);
+		}
+		if(why == nil){
+			newsession(name, dh, tok, sizeof tok, &expires);
+			alog("pair %s: device key %s added", name, dh);
+			event("pair-done %s", name);
+			reply(c, "ok %s %s %ld", tok, name, expires);
+			memset(tok, 0, sizeof tok);
+		}
 		free(name);
 		return why;
 	}
@@ -1916,7 +2632,7 @@ pagereq(Conn *c, char **f, int nf)
 		reply(c, "challenge %s", c->chal);
 		return;
 	}
-	if(nf == 3 && strcmp(f[0], "challenge") == 0 && strcmp(f[1], "enroll") == 0){
+	if(nf == 3 && strcmp(f[0], "challenge") == 0 && (strcmp(f[1], "enroll") == 0 || strcmp(f[1], "denroll") == 0)){
 		qlock(&statelk);
 		c->op = Cnone;
 		if((inv = invitation(f[2], idh, &why)) != nil){
@@ -1930,17 +2646,112 @@ pagereq(Conn *c, char **f, int nf)
 			}
 			freeattrs(acct);
 			freeattrs(inv);
-			wachallenge(c->chal, sizeof c->chal);
-			c->op = Cenroll;
-			c->expires = time(0) + Chaltime;
-			free(c->bound);
-			c->bound = strdup(idh);
-			keepchal(c);
+			if(strcmp(f[1], "denroll") == 0){
+				s = strdup(c->handle);	/* tilin kahva säilyy (dkchal tyhjentää) */
+				dkchal(c, Cdenroll, idh);
+				strecpy(c->handle, c->handle+sizeof c->handle, s);
+				free(s);
+			}else{
+				wachallenge(c->chal, sizeof c->chal);
+				c->op = Cenroll;
+				c->expires = time(0) + Chaltime;
+				free(c->bound);
+				c->bound = strdup(idh);
+				keepchal(c);
+			}
 		}
 		qunlock(&statelk);
 		if(name == nil)
 			goto err;
-		reply(c, "challenge %s %s %s", c->chal, name, c->handle);
+		if(c->op == Cdenroll)
+			reply(c, "challenge %s %s", c->chal, name);
+		else
+			reply(c, "challenge %s %s %s", c->chal, name, c->handle);
+		free(name);
+		return;
+	}
+	if(nf == 2 && strcmp(f[0], "challenge") == 0 && strcmp(f[1], "dlogin") == 0){
+		dkchal(c, Cdlogin, nil);
+		reply(c, "challenge %s", c->chal);
+		return;
+	}
+	if(nf == 3 && strcmp(f[0], "challenge") == 0 && strcmp(f[1], "dadd") == 0){
+		c->op = Cnone;
+		if((name = findsession(f[2], &created, nil)) == nil){
+			why = "no such session";
+			goto err;
+		}
+		if(created + recent < time(0)){
+			why = "sign in again first";
+			goto err;
+		}
+		dkchal(c, Cdadd, name);
+		reply(c, "challenge %s", c->chal);
+		free(name);
+		return;
+	}
+	if(nf == 3 && strcmp(f[0], "challenge") == 0 && strcmp(f[1], "drecover") == 0){
+		c->op = Cnone;
+		qlock(&statelk);
+		inv = recoverycode(f[2], idh, &name, &why);
+		if(inv != nil && !accountactive(name))
+			why = "no such recovery";
+		if(why == nil)
+			dkchal(c, Cdrecover, idh);
+		qunlock(&statelk);
+		freeattrs(inv);
+		if(why != nil)
+			goto err;
+		reply(c, "challenge %s %s", c->chal, name);
+		free(name);
+		return;
+	}
+	if(nf == 6 && strcmp(f[0], "denroll") == 0){
+		if((why = denroll(c, f, tok, sizeof tok, &name, &expires)) != nil)
+			goto err;
+		reply(c, "ok %s %s %ld", tok, name, expires);
+		free(name);
+		memset(tok, 0, sizeof tok);
+		return;
+	}
+	if(nf == 4 && strcmp(f[0], "dlogin") == 0){
+		if((why = dlogin(c, f, tok, sizeof tok, &name, &expires)) != nil)
+			goto err;
+		alog("login %s: device key", name);
+		reply(c, "ok %s %s %ld", tok, name, expires);
+		free(name);
+		memset(tok, 0, sizeof tok);
+		return;
+	}
+	if(nf == 6 && strcmp(f[0], "dadd") == 0){
+		if((why = dadd(c, f, idh)) != nil)
+			goto err;
+		reply(c, "ok %s", idh);
+		return;
+	}
+	if(nf == 6 && strcmp(f[0], "drecover") == 0){
+		if((why = drecover(c, f, &expires)) != nil)
+			goto err;
+		reply(c, "ok pending %ld", expires);
+		return;
+	}
+	if(nf == 2 && strcmp(f[0], "recovery") == 0 || nf == 3 && strcmp(f[0], "recovery") == 0 && strcmp(f[1], "cancel") == 0){
+		if((name = findsession(f[nf-1], nil, nil)) == nil){
+			why = "no such session";
+			goto err;
+		}
+		why = nil;
+		qlock(&statelk);
+		if(nf == 3){
+			why = cancelrecovery(name, name);
+			s = why == nil ? strdup("ok") : nil;
+		}else
+			s = recoverystate(name);
+		qunlock(&statelk);
+		if(why != nil)
+			goto err;
+		reply(c, "%s", s);
+		free(s);
 		free(name);
 		return;
 	}
@@ -2299,6 +3110,13 @@ renameacct(char *old, char *new)
 		freeattrs(a);
 		return "the file server has no such user";
 	}
+	ko = pathf("%s/recover/%s", dir, old);
+	pending = exists(ko);
+	free(ko);
+	if(pending){
+		freeattrs(a);
+		return "a recovery of the account is open";
+	}
 	ko = pathf("%s/%s", keys, old);
 	kn = pathf("%s/%s", keys, new);
 	ho = pathf("%s/%s", usrdir, old);
@@ -2492,6 +3310,27 @@ adminreq(Conn *c, char **f, int nf)
 		qunlock(&statelk);
 		if(why == nil)
 			alog("group %s %s", f[1], f[2]);
+	}else if(nf == 4 && strcmp(f[0], "recover") == 0){
+		qlock(&statelk);
+		why = mkrecovery(f, code, sizeof code);
+		qunlock(&statelk);
+		if(why == nil){
+			reply(c, "ok %s", code);
+			memset(code, 0, sizeof code);
+			return;
+		}
+	}else if(nf == 2 && strcmp(f[0], "unrecover") == 0){
+		qlock(&statelk);
+		why = cancelrecovery(f[1], hostowner);
+		qunlock(&statelk);
+	}else if(nf == 1 && strcmp(f[0], "recoveries") == 0){
+		l.s = strdup("ok");
+		qlock(&statelk);
+		eachfile("recover", listrecovery, &l);
+		qunlock(&statelk);
+		reply(c, "%s", l.s);
+		free(l.s);
+		return;
 	}else if(nf == 1 && strcmp(f[0], "sessions") == 0){
 		n = 0;
 		qlock(&sesslk);
@@ -2594,14 +3433,14 @@ pipenote(void*, char *note)
 static void
 usage(void)
 {
-	fprint(2, "usage: auth/accountd -r rpid -o origin... -d authdom -c fscons [-D dir] [-k keys] [-u usr] [-a users] [-g group]... [-s srvname] [-t ttl] [-R recent] [-l]\n");
+	fprint(2, "usage: auth/accountd -r rpid -o origin... -d authdom -c fscons [-D dir] [-k keys] [-u usr] [-a users] [-g group]... [-s srvname] [-t ttl] [-R recent] [-w recoverwait] [-l]\n");
 	threadexitsall("usage");
 }
 
 static void
 mkdirs(void)
 {
-	char *sub[] = { "", "/invites", "/users", "/creds" };
+	char *sub[] = { "", "/invites", "/users", "/creds", "/recover" };
 	char *p;
 	int i, fd;
 
@@ -2668,13 +3507,16 @@ threadmain(int argc, char **argv)
 	case 'R':
 		recent = strtol(EARGF(usage()), nil, 10);
 		break;
+	case 'w':
+		recwait = strtol(EARGF(usage()), nil, 10);
+		break;
 	case 'l':
 		logerr = 1;
 		break;
 	default:
 		usage();
 	}ARGEND
-	if(argc != 0 || rpid == nil || norigins == 0 || authdom == nil || fscons == nil || ttl < 60 || recent < 10)
+	if(argc != 0 || rpid == nil || norigins == 0 || authdom == nil || fscons == nil || ttl < 60 || recent < 10 || recwait < 10)
 		usage();
 	if((fd = open("#c/hostowner", OREAD)) < 0 || (n = read(fd, hostowner, sizeof hostowner - 1)) <= 0)
 		sysfatal("hostowner: %r");
@@ -2695,6 +3537,7 @@ threadmain(int argc, char **argv)
 		sysfatal("%s: %r", buf);
 	close(ctl[0]);
 	alog("started: rp %s", rpid);
+	proccreate(recoverproc, nil, Stack);
 	for(;;){
 		if((n = read(ctl[1], buf, sizeof buf - 1)) <= 0)
 			sysfatal("ctl: %r");

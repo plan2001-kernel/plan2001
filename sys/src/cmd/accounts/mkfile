@@ -7,9 +7,11 @@ TARG=\
 
 OFILES=\
 	conn.$O\
+	devkey.$O\
 
 HFILES=\
 	conn.h\
+	devkey.h\
 	/sys/include/webauthn.h\
 
 LIB=/$objtype/lib/libwebauthn.a
