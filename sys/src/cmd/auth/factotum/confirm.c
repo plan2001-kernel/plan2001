@@ -102,10 +102,14 @@ confirmwrite(Srv *srv, char *s)
 		werrstr("tag not found");
 		return -1;
 	}
+	/* respond voi tuhota fidin: fss elää lukon vapauttamiseen asti (fsrpcio) */
+	incref(&fss->ref);
 	qlock(fss);
 	fss->conf[tagoff].canuse = allow;
 	rpcread(r);
 	qunlock(fss);
+	if(decref(&fss->ref) == 0)
+		fsstatefree(fss);
 	srvacquire(srv);
 	return 0;
 }
@@ -212,6 +216,8 @@ needkeywrite(Srv *srv, char *s)
 		return -1;
 	}
 	fss = r->fid->aux;
+	/* kuten yllä */
+	incref(&fss->ref);
 	srvrelease(srv);
 	qlock(fss);
 	if(s = _strfindattr(a, "error")){
@@ -221,6 +227,8 @@ needkeywrite(Srv *srv, char *s)
 		rpcread(r);
 	_freeattr(a);
 	qunlock(fss);
+	if(decref(&fss->ref) == 0)
+		fsstatefree(fss);
 	srvacquire(srv);
 	return 0;
 }
