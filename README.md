@@ -15,7 +15,7 @@ The old separate `userland` repository, the experimental GCC integration, and th
 
 ## Related repositories
 
-- **`plan2001-kernel/room`** owns Room. Its browser machine installed on plan2001.com (`/adm/room/web/wasm/` and `aux/ethernetd`) is frozen: deployments keep it unchanged. Room is moving to a PWA that speaks a 9P-type interface to the server directly; the server side of that interface belongs to this repository.
+- **`plan2001-kernel/room`** owns Room. Its browser machine installed on plan2001.com (`/adm/room/web/wasm/` and `aux/ethernetd`) is frozen: deployments keep it unchanged. Room is moving to a PWA that speaks 9P to the server directly; the server side of that interface, `aux/ws9p` (*Accounts and passkeys*), belongs to this repository.
 - `aux/etherws` stays in this repository while the accounts page uses its `/account` WebSocket (`-C`), until that page is replaced (#107).
 
 ## Architecture
@@ -74,6 +74,7 @@ Plan2001 accounts are genuine 9front users, created by invitation and used with 
 - **Events.** `auth/accountd` appends `TIME recover-start|recover-cancel|recover-done|pair-done NAME [BY]` lines to `DIR/events` (host owner, 0600) for Room's notices to the account's devices and shared rooms.
 - **Page.** `sys/lib/accounts` is the reusable client. It connects only to its own origin's `/account` WebSocket (`aux/etherws -C`), takes the invitation from the URL fragment, and keeps the session in a `SameSite=Strict` cookie (`Secure` on HTTPS).
 - **Session checks without keys.** A host-owner service that only needs to know whose a session is (`aux/ethernetd`, Room's control plane) asks `auth/accountd` `session TOKEN` and gets the active account's name, never its key.
+- **9P for browser clients.** `aux/ws9p` serves `GET /9p/fs` (WebSocket subprotocol `9p.plan2001.1`, the page's own origin only), one process per connection, run by the site's front end as the host owner. The first message is the text `session TOKEN`, checked with `auth/accountd` at once and every 60 seconds; then each binary message is exactly one 9P message, unfragmented, its size field equal to its length, `msize` at most 32792. The files are `exportfs -P PATTERN` run by `auth/asuser` as the session's account, so the file server's permissions apply as for any login; `-E SERVICE` mounts an event service at `/n/events` for the account, never exporting the channel itself. Nothing beyond the file service is reachable (no `/net`, no host-owner `/srv`). Limits: `-m` connections per account at once (4), each held at least a second, 30 seconds to show the session, `-i` idle seconds without 9P traffic (15 minutes), and a peer that answers no ping in 90 seconds is gone. The end is a close frame whose code tells the client what to do: 4001 sign in again (no session, or it ended), 4029 the account's connections are in use (retry with back-off), 1011 the file service ended (retry), 1000 idle or closed (reconnect when needed), 1002 not the protocol.
 - **Native logins** (drawterm, rcpu) still need a password until the device-key terminal client (#124) replaces them. A passwordless account has only a random key, so it reaches the system through the broker unless an administrator also sets a password.
 
 ## Network access and administration

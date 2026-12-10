@@ -16,6 +16,11 @@ QEMU:ssa (tools/native-amd64/cpuvieras.py) ja headless-Chromiumissa:
   poisto, disable/enable, epäonnistuneen luonnin peruminen ja uusinta
 - auth/asuser: istunnon käyttäjänä, tiedoston oikeudet (toinen käyttäjä ei
   lue 600-tiedostoa), päättynyt istunto, ei-hostownerin pyyntö
+- aux/ws9p (9P WebSocketin yli, #122): kättely (alkuperä, aliprotokolla,
+  polku), istunto (puuttuva, keksitty, uloskirjautuminen sulkee avoimen
+  yhteyden 4001:llä), msize-raja, tiedosto-oikeudet, -P-rajaus, /n/events,
+  Tflush blokkaavalle lukemiselle, katkos kesken lukemisen ei jätä
+  exportfs:ää eikä paikkaa, tilikohtainen raja (4029), joutoaika (1000)
 - laiteavaimet (#107, ohjelmistoavain P-256, raaka r||s): denroll, dlogin,
   dadd, pair dapprove/dadd, tarkoitus, alkuperä, haasteet (puuttuva,
   toistettu, passkeyn ja laiteavaimen ristiin), toisen tilin avain
@@ -77,6 +82,8 @@ devtools = lataa("cdp", os.path.join(TAMA, "cdp.py"))   # Cdp
 
 WSPORTTI = 8088     # vieraan etherws (accountd)
 WSPORTTI2 = 8089    # vieraan etherws (accountd2: rikkinäinen konsoli)
+WS9PPORTTI = 8090   # vieraan aux/ws9p (-m 2)
+WS9PPORTTI2 = 8091  # vieraan aux/ws9p (-i 10: joutoaika)
 RP = "localhost"
 
 LAHTEET = [
@@ -93,6 +100,9 @@ LAHTEET = [
     ("sys/src/cmd/accounts/asuser.c", "/sys/src/cmd/accounts/asuser.c"),
     ("sys/src/cmd/ethergw/mkfile", "/sys/src/cmd/ethergw/mkfile"),
     ("sys/src/cmd/ethergw/etherws.c", "/sys/src/cmd/ethergw/etherws.c"),
+    ("sys/src/cmd/ethergw/ws.h", "/sys/src/cmd/ethergw/ws.h"),
+    ("sys/src/cmd/ethergw/ws.c", "/sys/src/cmd/ethergw/ws.c"),
+    ("sys/src/cmd/ethergw/ws9p.c", "/sys/src/cmd/ethergw/ws9p.c"),
 ]
 
 
@@ -122,14 +132,14 @@ def unb64u(s):
 class WS:
     """Sivun WebSocket (maskatut tekstikehykset)."""
 
-    def __init__(self, portti, origin, polku="/account"):
+    def __init__(self, portti, origin, polku="/account", otsakkeet=""):
         self.s = socket.create_connection(("127.0.0.1", portti), timeout=60)
         key = base64.b64encode(os.urandom(16)).decode()
         h = "GET %s HTTP/1.1\r\nHost: localhost:%d\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n" \
             "Sec-WebSocket-Key: %s\r\nSec-WebSocket-Version: 13\r\n" % (polku, portti, key)
         if origin:
             h += "Origin: %s\r\n" % origin
-        self.s.sendall((h + "\r\n").encode())
+        self.s.sendall((h + otsakkeet + "\r\n").encode())
         r = b""
         while b"\r\n\r\n" not in r:
             x = self.s.recv(1)
@@ -137,6 +147,7 @@ class WS:
                 break
             r += x
         self.status = r.split(b"\r\n")[0].decode("latin-1")
+        self.vastaus = r.decode("latin-1")
 
     def send(self, text):
         d = text.encode()
@@ -178,6 +189,116 @@ class WS:
         except OSError:
             pass
 
+
+
+class P9WS(WS):
+    """aux/ws9p:n asiakas: istunto tekstinä, sitten 9P binäärikehyksinä."""
+
+    PROTO = "9p.plan2001.1"
+
+    def __init__(self, portti, origin, polku="/9p/fs", proto=PROTO):
+        super().__init__(portti, origin, polku,
+                         ("Sec-WebSocket-Protocol: %s\r\n" % proto) if proto else "")
+        self.tag = 0
+
+    def binary(self, d):
+        n = len(d)
+        h = bytes([0x82]) + (bytes([0x80 | n]) if n < 126 else bytes([0x80 | 126]) + struct.pack(">H", n))
+        m = os.urandom(4)
+        self.s.sendall(h + m + bytes(c ^ m[i % 4] for i, c in enumerate(d)))
+
+    def kehys(self):
+        """(op, data); ping vastataan, close -> (8, koodi)."""
+        while True:
+            b0, b1 = self._n(2)
+            n = b1 & 0x7f
+            if n == 126:
+                n = struct.unpack(">H", self._n(2))[0]
+            elif n == 127:
+                n = struct.unpack(">Q", self._n(8))[0]
+            d = self._n(n)
+            op = b0 & 0x0f
+            if op == 9:
+                m = os.urandom(4)
+                self.s.sendall(bytes([0x8a, 0x80 | len(d)]) + m + bytes(c ^ m[i % 4] for i, c in enumerate(d)))
+                continue
+            if op == 8:
+                return 8, struct.unpack(">H", d[:2])[0] if len(d) >= 2 else None
+            return op, d
+
+    def sulkukoodi(self, aikaraja=30):
+        """Seuraava close-koodi (9P-vastaukset ohitetaan); None, jos yhteys päättyi ilman."""
+        self.s.settimeout(aikaraja)
+        try:
+            while True:
+                op, d = self.kehys()
+                if op == 8:
+                    return d
+        except (EOFError, OSError):
+            return None
+        finally:
+            self.s.settimeout(60)
+
+    def laheta(self, tyyppi, runko, tag=None):
+        if tag is None:
+            self.tag = (self.tag + 1) % 0xfffe
+            tag = self.tag
+        self.binary(struct.pack("<IBH", 7 + len(runko), tyyppi, tag) + runko)
+        return tag
+
+    def vastaus9p(self):
+        op, d = self.kehys()
+        if op == 8:
+            raise EOFError("close %s" % d)
+        n, t, tag = struct.unpack("<IBH", d[:7])
+        if n != len(d):
+            raise ValueError("9P-koko %d != kehys %d" % (n, len(d)))
+        return t, tag, d[7:]
+
+    def rpc(self, tyyppi, runko):
+        tag = self.laheta(tyyppi, runko)
+        t, rtag, r = self.vastaus9p()
+        if rtag != tag:
+            raise ValueError("tag %d != %d" % (rtag, tag))
+        if t == 107:
+            return 107, _s9(r)[0]
+        return t, r
+
+    def version(self, msize=65536):
+        return self.rpc(100, struct.pack("<I", msize) + _p9("9P2000"))
+
+    def attach(self, fid=0, uname="none"):
+        return self.rpc(104, struct.pack("<II", fid, 0xffffffff) + _p9(uname) + _p9(""))
+
+    def walk(self, fid, uusi, *nimet):
+        return self.rpc(110, struct.pack("<IIH", fid, uusi, len(nimet)) + b"".join(_p9(x) for x in nimet))
+
+    def open(self, fid, tila=0):
+        return self.rpc(112, struct.pack("<IB", fid, tila))
+
+    def read(self, fid, offset=0, count=8192):
+        t, r = self.rpc(116, struct.pack("<IQI", fid, offset, count))
+        if t == 117:
+            return t, r[4:4 + struct.unpack("<I", r[:4])[0]]
+        return t, r
+
+    def clunk(self, fid):
+        return self.rpc(120, struct.pack("<I", fid))
+
+    def istunto(self, tok):
+        self.send("session " + tok)
+        t, r = self.version()
+        return t == 101
+
+
+def _p9(s):
+    b = s.encode()
+    return struct.pack("<H", len(b)) + b
+
+
+def _s9(b):
+    n = struct.unpack("<H", b[:2])[0]
+    return b[2:2 + n].decode(errors="replace"), b[2 + n:]
 
 class Passkey:
     """Ohjelmistopasskey kuten autentikaattorin: P-256, laskuri."""
@@ -252,7 +373,7 @@ class Testi:
             p = os.path.join(self.tyo, "plan9.ini")
             open(p, "w").write(ini.rstrip("\n") + "\nconsole=0\n")
             subprocess.check_call(["mcopy", "-o", "-i", mt, p, "::/plan9.ini"], env=env)
-        self.v = cpuvieras.CpuVieras(juuri, self.tyo, self.loki, lisaportit=(WSPORTTI, WSPORTTI2))
+        self.v = cpuvieras.CpuVieras(juuri, self.tyo, self.loki, lisaportit=(WSPORTTI, WSPORTTI2, WS9PPORTTI, WS9PPORTTI2))
         self.v.vm.kaynnista()
         vm9.kaynnista_9front(self.v.vm, 300)
         t = self.v.provisioi()
@@ -299,9 +420,16 @@ class Testi:
             "e=(-A http://none.invalid -E http://none.invalid -C %s)" % self.origin,
             "aux/listen1 'tcp!*!%d' /bin/aux/etherws $e >>[2]/usr/glenda/listen.log &" % WSPORTTI,
             "aux/listen1 'tcp!*!%d' /bin/aux/etherws $e -a accountd2 >>[2]/usr/glenda/listen2.log &" % WSPORTTI2,
-            "for(p in %d %d) for(i in `{seq 1 100}) if(! grep -s '!'^$p^'$' /net/tcp/*/local >[2]/dev/null) sleep 0.1"
-            % (WSPORTTI, WSPORTTI2),
-            "if(test -e /srv/accountd && test -e /srv/accountd2) echo P2ACC-VALMIS",
+            # ws9p: -E:n palvelu on '#|' (data lukee blokaten: Tflush-testi)
+            "echo '+ ^/($|usr($|/)|n($|/events($|/)))' >/lib/ws9p.export && chmod 644 /lib/ws9p.export",
+            "mkdir -p /n/events >[2]/dev/null",
+            "@{ rfork n; bind '#|' /mnt; srvfs ws9pev /mnt }",
+            "w=(-l -o %s -x /lib/ws9p.export -E /srv/ws9pev)" % self.origin,
+            "aux/listen1 -t 'tcp!*!%d' /bin/aux/ws9p $w -m 2 -i 300 >>[2]/usr/glenda/ws9p.log &" % WS9PPORTTI,
+            "aux/listen1 -t 'tcp!*!%d' /bin/aux/ws9p $w -i 10 >>[2]/usr/glenda/ws9p.log &" % WS9PPORTTI2,
+            "for(p in %d %d %d %d) for(i in `{seq 1 100}) if(! grep -s '!'^$p^'$' /net/tcp/*/local >[2]/dev/null) sleep 0.1"
+            % (WSPORTTI, WSPORTTI2, WS9PPORTTI, WS9PPORTTI2),
+            "if(test -e /srv/accountd && test -e /srv/accountd2 && test -e /srv/ws9pev) echo P2ACC-VALMIS",
             "if not echo P2ACC-VIRHE",
             "",
         ])
@@ -311,7 +439,7 @@ class Testi:
         # sarjakonsolin nimiavaruudessa: keyfs /mnt/keys
         self.v.vm.laheta("rc /usr/glenda/acc.rc\n")
         i, m = self.v.vm.odota_jokin([r"P2ACC-VALMIS", r"P2ACC-VIRHE"], 60)
-        self.tk.ok("vieras: accountd, accountd2 ja etherws käynnissä", i == 0)
+        self.tk.ok("vieras: accountd, accountd2, etherws ja ws9p käynnissä", i == 0)
         if i != 0:
             t = self.aja("cd /usr/glenda && for(f in *.log) { echo == $f; tail -5 $f }")
             raise vm9.VirheVM("palvelut: %s" % t.stdout[-2000:])
@@ -749,13 +877,157 @@ class Testi:
         tk.ok("asuser: aliceena asuser ei saa bobin avainta", "bob" not in t.stdout and t.koodi != 0, t)
         t = self.aja("auth/asuser rc -c 'auth/account users'", stdin=(self.ta + "\n").encode(), aikaraja=120)
         tk.ok("account: alicena ylläpitopyyntö ei mene läpi", "alice active" not in t.stdout and t.koodi != 0, t)
+        try:
+            auki = self.ws9p()
+        except (EOFError, OSError, ValueError, struct.error) as e:
+            tk.ok("ws9p: ajo keskeytyi", False, e)
+            auki = None
         self.odota("logout: alice", self.kysy("logout " + self.ta), "ok")
+        if auki is not None:
+            k = auki.sulkukoodi(aikaraja=80)
+            tk.ok("ws9p: uloskirjautuminen sulkee avoimen yhteyden (4001)", k == 4001, k)
+            auki.close()
         t = self.aja("auth/asuser cat /dev/user", stdin=(self.ta + "\n").encode(), aikaraja=60)
         tk.ok("asuser: päättynyt istunto hylätään", t.koodi != 0 and "alice" not in t.stdout, t)
         tk.ok("asuser: hylkäyksen syy accountd:ltä", "no such session" in t.stderr, t)
         self.odota("disable frank", self.account("disable", "frank"), "ok")
         t = self.aja("auth/asuser cat /dev/user", stdin=(self.tf + "\n").encode(), aikaraja=60)
         tk.ok("asuser: suljettu tili hylätään", t.koodi != 0 and "frank" not in t.stdout, t)
+
+    # --- aux/ws9p (#122) ---
+
+    def ws9p_yhteys(self, portti=None, **k):
+        return P9WS(self.v.portit[portti or WS9PPORTTI], self.origin, **k)
+
+    def ws9p_alice(self, portti=None):
+        w = self.ws9p_yhteys(portti)
+        if not w.istunto(self.ta):
+            raise vm9.VirheVM("ws9p: alicen istunto")
+        return w
+
+    def ws9p_jaljet(self):
+        t = self.aja("ps | grep -c '^alice .*exportfs' ; ls /srv | grep -c '^ws9p\\.alice\\.'")
+        return t.stdout.split()
+
+    def ws9p(self):
+        """aux/ws9p alicen ja bobin istunnoilla; palauttaa alicen avoimen yhteyden."""
+        tk = self.tk
+        # kättely
+        w = P9WS(self.v.portit[WS9PPORTTI], "http://evil.invalid")
+        tk.ok("ws9p: väärä alkuperä -> 403", "403" in w.status, w.status)
+        w.close()
+        w = P9WS(self.v.portit[WS9PPORTTI], self.origin, proto=None)
+        tk.ok("ws9p: ilman aliprotokollaa -> 400", "400" in w.status, w.status)
+        w.close()
+        w = P9WS(self.v.portit[WS9PPORTTI], self.origin, polku="/9p/net")
+        tk.ok("ws9p: muu polku -> 404", "404" in w.status, w.status)
+        w.close()
+        w = self.ws9p_yhteys()
+        tk.ok("ws9p: kättely 101 ja aliprotokolla", "101" in w.status
+              and "sec-websocket-protocol: 9p.plan2001.1" in w.vastaus.lower(), w.vastaus)
+        w.send("session " + b64u(os.urandom(32)))
+        k = w.sulkukoodi()
+        tk.ok("ws9p: keksitty istunto -> 4001", k == 4001, k)
+        w.close()
+        w = self.ws9p_yhteys()
+        w.binary(struct.pack("<IBH", 19, 100, 0xffff) + struct.pack("<I", 8192) + _p9("9P2000"))
+        k = w.sulkukoodi()
+        tk.ok("ws9p: 9P ennen istuntoa -> 4001", k == 4001, k)
+        w.close()
+
+        # alice: msize, oma tiedosto, rajaus
+        w = self.ws9p_yhteys()
+        w.send("session " + self.ta)
+        t, r = w.version(65536)
+        msize = struct.unpack("<I", r[:4])[0] if t == 101 else None
+        tk.ok("ws9p: Rversion, msize enintään 32792", t == 101 and msize is not None and msize <= 32792
+              and _s9(r[4:])[0] == "9P2000", (t, msize))
+        t, r = w.attach(0, "alice")
+        tk.ok("ws9p: Rattach", t == 105, r)
+        t, r = w.walk(0, 1, "usr", "alice", "s")
+        t2, r2 = w.open(1) if t == 111 else (None, None)
+        t3, d = w.read(1) if t2 == 113 else (None, b"")
+        tk.ok("ws9p: alice lukee oman 600-tiedostonsa", t3 == 117 and d == b"salaisuus\n", (t, t2, t3, d))
+        w.clunk(1)
+        t, r = w.walk(0, 2, "adm", "keys")
+        tk.ok("ws9p: -P rajaa /adm:n pois", t != 111 or struct.unpack("<H", r[:2])[0] < 2, (t, r))
+        t, r = w.walk(0, 2, "srv")
+        tk.ok("ws9p: -P rajaa /srv:n pois", t != 111 or struct.unpack("<H", r[:2])[0] < 1, (t, r))
+
+        # /n/events ('#|'): blokkaava luku, Tflush, seuraava pyyntö toimii
+        t, r = w.walk(0, 3, "n", "events", "data")
+        t2, r2 = w.open(3) if t == 111 else (None, None)
+        tk.ok("ws9p: /n/events näkyy (-E)", t == 111 and t2 == 113, (t, r, t2, r2))
+        if t2 == 113:
+            vanha = w.laheta(116, struct.pack("<IQI", 3, 0, 512))
+            w.s.settimeout(2)
+            try:
+                w.kehys()
+                blokkaa = False
+            except socket.timeout:
+                blokkaa = True
+            w.s.settimeout(60)
+            tk.ok("ws9p: /n/events/data blokkaa", blokkaa)
+            ft = w.laheta(108, struct.pack("<H", vanha))
+            vastaukset = []
+            for _ in range(2):
+                tt, rt, _r = w.vastaus9p()
+                vastaukset.append((tt, rt))
+                if rt == ft:
+                    break
+            tk.ok("ws9p: Tflush -> Rflush", (109, ft) in vastaukset, vastaukset)
+            t, r = w.clunk(3)
+            tk.ok("ws9p: Tflushin jälkeen seuraava pyyntö toimii", t == 121, (t, r))
+
+        # bob ei lue alicen tiedostoa
+        b = self.ws9p_yhteys()
+        b.istunto(self.tb)
+        b.attach(0, "bob")
+        t, r = b.walk(0, 1, "usr", "alice", "s")
+        t2, r2 = b.open(1) if t == 111 else (107, r)
+        tk.ok("ws9p: bob ei avaa alicen 600-tiedostoa", t2 == 107 and "permission" in str(r2).lower(), (t2, r2))
+        b.close()
+
+        # raja -m 2: kolmas alicen yhteys -> 4029; ensimmäinen (w) on jo yksi
+        w2 = self.ws9p_alice()
+        w3 = self.ws9p_yhteys()
+        w3.send("session " + self.ta)
+        k = w3.sulkukoodi()
+        tk.ok("ws9p: kolmas yhteys tilille (-m 2) -> 4029", k == 4029, k)
+        w3.close()
+        w2.close()
+
+        # katkos kesken blokkaavan luvun: exportfs ja paikka poistuvat
+        w.walk(0, 4, "n", "events", "data")
+        w.open(4)
+        w.laheta(116, struct.pack("<IQI", 4, 0, 512))
+        time.sleep(1)
+        w.close()
+        jaljet = None
+        for _ in range(20):
+            time.sleep(1)
+            jaljet = self.ws9p_jaljet()
+            if jaljet == ["0", "0"]:
+                break
+        tk.ok("ws9p: katkos kesken luvun ei jätä exportfs:ää eikä /srv-paikkaa", jaljet == ["0", "0"], jaljet)
+
+        # joutoaika (-i 10): 1000
+        j = self.ws9p_alice(WS9PPORTTI2)
+        k = j.sulkukoodi(aikaraja=40)
+        tk.ok("ws9p: joutoaika (-i 10) -> 1000", k == 1000, k)
+        j.close()
+
+        loki = self.aja("cat /usr/glenda/ws9p.log").stdout
+        tk.ok("ws9p: lokissa ei istuntotokeneita", self.ta not in loki and self.tb not in loki, loki[-1500:])
+
+        # avoin yhteys uloskirjautumisen testiin (asuser())
+        try:
+            a = self.ws9p_alice()
+            a.attach(0, "alice")
+            return a
+        except Exception as e:
+            tk.ok("ws9p: avoin yhteys uloskirjautumistestiin", False, e)
+            return None
 
     # --- laiteavaimet ja palautus (#107) ---
 
@@ -1113,6 +1385,8 @@ class Testi:
                 if self.v:
                     try:
                         print(self.accountd_loki()[-3000:] if self.tk.virheet else "", end="")
+                        if self.tk.virheet:
+                            print(self.aja("cat /usr/glenda/ws9p.log >[2=1]").stdout[-3000:], end="")
                     except Exception:
                         pass
                     self.v.sammuta()
