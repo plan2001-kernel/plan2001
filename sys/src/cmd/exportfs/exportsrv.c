@@ -329,7 +329,11 @@ Xcreate(Fsrpc *t)
 		putsbuf(t);
 		return;
 	}
-	f->fid = create(path, t->work.mode, t->work.perm);
+	/*
+	 * Tcreate of a name that exists is an error (open(5)); without
+	 * OEXCL create(2) would truncate the existing file instead.
+	 */
+	f->fid = create(path, t->work.mode|OEXCL, t->work.perm);
 	free(path);
 	if(f->fid < 0) {
 		errstr(err, sizeof err);
