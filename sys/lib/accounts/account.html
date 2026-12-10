@@ -1,10 +1,13 @@
 <!DOCTYPE html>
 <!--
  The accounts' page (README.md, "Accounts and passkeys"): a Plan 9
- account made with an invitation (#invite=CODE) and a passkey, signed in
- to with a passkey, its passkeys listed, added and removed.  auth/accountd
- answers on this origin's /account (aux/etherws -C this origin).  The rp
- id is the meta's, else this page's host: it must be accountd's -r.
+ account made with an invitation (#invite=CODE) and this device's key
+ (WebCrypto, non-extractable; #107), signed in to with it, other devices
+ paired (#pair=CODE), a recovery's new device attached (#recover=CODE).
+ A passkey still signs in an older account, and the page then adds this
+ device's key.  auth/accountd answers on this origin's /account
+ (aux/etherws -C this origin).  The rp id (passkeys) is the meta's, else
+ this page's host: it must be accountd's -r.
 -->
 <html lang="en">
 <head>
@@ -24,9 +27,12 @@ button.main { background: var(--accent); border-color: var(--accent); color: var
 a#continue { display: inline-block; padding: .55rem .9rem; border-radius: 6px; background: var(--accent); color: var(--bg); text-decoration: none; }
 summary { cursor: pointer; margin: .5rem 0; }
 input { font: inherit; padding: .45rem; border: 1px solid var(--line); border-radius: 6px; background: transparent; color: var(--fg); width: 100%; box-sizing: border-box; }
-section[hidden] { display: none; }
+section[hidden], p[hidden], div[hidden] { display: none; }
 #status { min-height: 1.5em; margin-top: 1rem; }
 #status.bad { color: var(--bad); }
+#recovery { border: 1px solid var(--bad); border-radius: 6px; padding: .5rem .8rem; }
+.code { font: 1.6rem/1.2 ui-monospace, monospace; letter-spacing: .15em; }
+.link { word-break: break-all; font-family: ui-monospace, monospace; }
 ul { padding: 0; list-style: none; }
 li { border-top: 1px solid var(--line); padding: .5rem 0; display: flex; justify-content: space-between; gap: .5rem; align-items: center; flex-wrap: wrap; }
 small { opacity: .75; }
@@ -37,19 +43,29 @@ small { opacity: .75; }
 <h1>Plan2001 account</h1>
 
 <section id="enroll" hidden>
-<p>An invitation for the account <b id="enrollname"></b>.  Make its passkey: the device offers where to keep it.</p>
-<label>Name for the passkey <input id="enrolllabel" maxlength="64" placeholder="e.g. work laptop"></label>
-<p><button class="main" data-hint="" data-op="enroll">Make a passkey</button></p>
-<details><summary>On another device</summary><p>
-<button data-hint="hybrid" data-op="enroll">A phone (QR code)</button>
-<button data-hint="security-key" data-op="enroll">A security key</button>
-</p></details>
+<p>An invitation for the account <b id="enrollname"></b>.  This device keeps the account's key; nothing to type or remember.</p>
+<label>Name for this device <input id="enrolllabel" maxlength="64" placeholder="e.g. work laptop"></label>
+<p><button class="main" id="enrollbutton">Make the account on this device</button></p>
+</section>
+
+<section id="pairing" hidden>
+<p>Adding this device to the account <b id="pairname"></b>.  Check that the other device shows the same number, and approve there.</p>
+<p class="code" id="pairconfirm"></p>
+<label>Name for this device <input id="pairlabel" maxlength="64" placeholder="e.g. phone"></label>
+</section>
+
+<section id="recover" hidden>
+<p>Recovery of the account <b id="recovername"></b>.  This device becomes the account's only device in 24 hours, unless one of its devices cancels it.  Its other devices and passkeys are then removed.</p>
+<label>Name for this device <input id="recoverlabel" maxlength="64" placeholder="e.g. new phone"></label>
+<p><button class="main" id="recoverbutton">Attach this device</button></p>
 </section>
 
 <section id="signin" hidden>
-<p>Sign in with your passkey.</p>
-<p><button class="main" data-hint="" data-op="login">Sign in</button></p>
-<details><summary>On another device</summary><p>
+<div id="devices"></div>
+<details id="passkey"><summary>An older account with a passkey</summary>
+<p>Sign in with the passkey once; this device's key is then added.</p>
+<p>
+<button data-hint="" data-op="login">Sign in with a passkey</button>
 <button data-hint="hybrid" data-op="login">A phone (QR code)</button>
 <button data-hint="security-key" data-op="login">A security key</button>
 </p></details>
@@ -57,14 +73,17 @@ small { opacity: .75; }
 
 <section id="account" hidden>
 <p>Signed in as <b id="accountname"></b>. <button id="logout">Sign out</button></p>
-<details><summary>Passkeys</summary>
+<div id="recovery" hidden><p id="recoverytext"></p><p><button id="recoverycancel">Cancel the recovery</button></p></div>
+<details><summary>Devices</summary>
 <ul id="creds"></ul>
-<label>Name for a new passkey <input id="addlabel" maxlength="64" placeholder="e.g. phone"></label>
-<p>
-<button data-hint="" data-op="add">Add a passkey</button>
-<button data-hint="hybrid" data-op="add">Add: a phone (QR code)</button>
-<button data-hint="security-key" data-op="add">Add: a security key</button>
-</p>
+<p><button id="pairnew">Add another device</button></p>
+<div id="pairshow" hidden>
+<p>Open this link on the other device (within 5 minutes):</p>
+<p class="link" id="pairlink"></p>
+<p id="pairwait">Waiting for the other device…</p>
+<div id="pairapprove" hidden><p>The other device shows:</p><p class="code" id="pairnumber"></p>
+<p><button class="main" id="pairyes">It is the same: approve</button> <button id="pairno">Cancel</button></p></div>
+</div>
 </details>
 </section>
 
