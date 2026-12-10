@@ -92,6 +92,19 @@ const keyOf = (name) => keys('readonly', (s) => s.get(name));
 const keepKey = (name, k) => keys('readwrite', (s) => s.put(k, name));
 const keyNames = () => keys('readonly', (s) => s.getAllKeys());
 const forgetKey = (name) => keys('readwrite', (s) => s.delete(name));
+// avain talteen ennen kuin palvelin liittää sen tiliin: epäonnistuessa entinen palaa
+async function withKey(name, k, fn) {
+	const prev = await keyOf(name);
+	await keepKey(name, k);
+	// tilin ainoa tunniste ei saa kadota selaimen siivouksessa
+	navigator.storage?.persist?.().catch(() => {});
+	try {
+		return await fn();
+	} catch (e) {
+		await (prev ? keepKey(name, prev) : forgetKey(name)).catch(() => {});
+		throw e;
+	}
+}
 
 async function newKey() {
 	const k = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']);
@@ -115,10 +128,10 @@ async function enroll() {
 	const invite = fragment('invite');
 	const c = await connect();
 	try {
-		const [, chal] = answer(await c.ask(`challenge denroll ${invite}`)).split(' ');
+		const [, chal, name] = answer(await c.ask(`challenge denroll ${invite}`)).split(' ');
 		const k = await newKey();
-		const [, tok, who, expires] = answer(await c.ask(`denroll ${invite} ${await signed(k, 'enroll', chal)} ${label($('enrolllabel').value)}`)).split(' ');
-		await keepKey(who, k);
+		const [, tok, who, expires] = await withKey(name, k, async () =>
+			answer(await c.ask(`denroll ${invite} ${await signed(k, 'enroll', chal)} ${label($('enrolllabel').value)}`)).split(' '));
 		history.replaceState(null, '', location.pathname);	// the invitation is used up
 		await signedIn(tok, who, expires, `The account ${who} is made on this device.`);
 	} finally { c.close(); }
@@ -138,6 +151,11 @@ async function dlogin(name) {
 			throw new Error(`This device is no longer one of ${name}'s devices. Pair it again from another device of the account, or ask for an invitation.`);
 		}
 		const [, tok, who, expires] = answer(a).split(' ');
+		// tili on nimetty uudelleen: avain uuden nimen alle
+		if (who !== name) {
+			await keepKey(who, k);
+			await forgetKey(name);
+		}
 		await signedIn(tok, who, expires, `Signed in as ${who}.`);
 	} finally { c.close(); }
 }
@@ -164,8 +182,7 @@ async function login(hint) {
 		const d = await connect();
 		try {
 			const [, chal] = answer(await d.ask(`challenge dadd ${tok}`)).split(' ');
-			answer(await d.ask(`dadd ${tok} ${await signed(k, 'add', chal)} -`));
-			await keepKey(who, k);
+			await withKey(who, k, async () => answer(await d.ask(`dadd ${tok} ${await signed(k, 'add', chal)} -`)));
 		} finally { d.close(); }
 	}
 	await signedIn(tok, who, expires, `Signed in as ${who}; this device's key is kept.`);
@@ -240,8 +257,8 @@ async function pairClaim(code) {
 	const c = await connect();
 	try {
 		const [, chal] = answer(await c.ask(`challenge pairadd ${key}`)).split(' ');
-		const [, tok, who, expires] = answer(await c.ask(`pair dadd ${key} ${await signed(k, 'pairadd', chal)} ${label($('pairlabel').value)}`)).split(' ');
-		await keepKey(who, k);
+		const [, tok, who, expires] = await withKey(name, k, async () =>
+			answer(await c.ask(`pair dadd ${key} ${await signed(k, 'pairadd', chal)} ${label($('pairlabel').value)}`)).split(' '));
 		$('pairing').hidden = true;
 		await signedIn(tok, who, expires, `This device is added to ${who}.`);
 	} finally { c.close(); }
@@ -255,8 +272,8 @@ async function recover() {
 	try {
 		const [, chal, name] = answer(await c.ask(`challenge drecover ${code}`)).split(' ');
 		const k = await newKey();
-		const [, , due] = answer(await c.ask(`drecover ${code} ${await signed(k, 'recover', chal)} ${label($('recoverlabel').value)}`)).split(' ');
-		await keepKey(name, k);
+		const [, , due] = await withKey(name, k, async () =>
+			answer(await c.ask(`drecover ${code} ${await signed(k, 'recover', chal)} ${label($('recoverlabel').value)}`)).split(' '));
 		history.replaceState(null, '', location.pathname);
 		$('recover').hidden = true;
 		status(`This device becomes ${name}'s at ${when(due)}, unless the recovery is cancelled. Open this page then to sign in.`);
@@ -363,7 +380,7 @@ async function start() {
 		keep('', 0);
 		$('account').hidden = true;
 		status('Signed out.');
-		await signinPage();
+		await signinPage(false);	// ei heti takaisin sisään
 	});
 	const invite = fragment('invite');
 	if (invite) {

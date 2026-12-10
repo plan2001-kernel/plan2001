@@ -1659,7 +1659,16 @@ devkeyof(char *h, uchar pub[Dkpub], char **namep)
 	Attr *cr;
 
 	*namep = nil;
-	if((cr = cred(h)) == nil || !isdevice(cr) || (v = aval(cr, "pubkey")) == nil
+	if((cr = cred(h)) == nil && ishash(h)){
+		/* vain puuttuva tietue on poistettu avain: sivu unohtaa avaimen vain silloin */
+		p = pathf("%s/creds/%s", dir, h);
+		if(exists(p) || !exists(dir)){
+			free(p);
+			return "the device key can not be read now";
+		}
+		free(p);
+	}
+	if(cr == nil || !isdevice(cr) || (v = aval(cr, "pubkey")) == nil
 	|| wab64udec(v, kp, sizeof kp) != Dkpub || memcmp(kp, pub, Dkpub) != 0 || aval(cr, "name") == nil){
 		freeattrs(cr);
 		return "no such device key";
@@ -1763,7 +1772,7 @@ dadd(Conn *c, char **f, char *idh)
 	}
 	qlock(&statelk);
 	if(countcreds(name) >= Maxcreds)
-		why = "too many passkeys";
+		why = "too many keys";
 	else{
 		p = pathf("%s/creds/%s", dir, idh);
 		s = devtext(name, pub, lab, time(0), 0, 0);
@@ -2019,6 +2028,7 @@ finishrecovery(char *name, Attr *a)
 	char *h, *p, *s, *v;
 	Attr *cr, *x, **l;
 	Pair *pr;
+	int i;
 
 	cr = nil;
 	h = aval(a, "cred");
@@ -2029,7 +2039,6 @@ finishrecovery(char *name, Attr *a)
 		alog("recover %s: its device key is gone: dropped", name);
 		return;
 	}
-	eachcred(name, rmexcept, h);
 	/* odottava tila pois: tietue ilman state-riviä */
 	for(l = &cr; (x = *l) != nil; ){
 		if(x->k != nil && strcmp(x->k, "state") == 0){
@@ -2042,11 +2051,16 @@ finishrecovery(char *name, Attr *a)
 	}
 	p = pathf("%s/creds/%s", dir, h);
 	s = attrtext(cr, "", "");
-	if(writefile(p, 0, s) < 0)
-		alog("recover %s: device key %s not made active: %r", name, h);
+	i = writefile(p, 0, s);
 	free(s);
 	free(p);
 	freeattrs(cr);
+	if(i < 0){
+		/* mitään ei poistettu: seuraava kierros yrittää uudelleen */
+		alog("recover %s: device key %s not made active: %r", name, h);
+		return;
+	}
+	eachcred(name, rmexcept, h);
 	endsessions(name, nil);
 	qlock(&pairlk);
 	for(;;){
@@ -2194,7 +2208,7 @@ revokecred(char *name, char *h, int lastok)
 	}
 	freeattrs(a);
 	if(!lastok && countcreds(name) <= 1)
-		return "it is the account's last passkey";
+		return "it is the account's last key";
 	p = pathf("%s/creds/%s", dir, h);
 	if(remove(p) < 0){
 		free(p);
@@ -2573,7 +2587,7 @@ pairreq(Conn *c, char **f, int nf)
 			if(!accountactive(name) || !keyenabled(name))
 				why = "the account is not enabled";
 			else if(countcreds(name) >= Maxcreds)
-				why = "too many passkeys";
+				why = "too many keys";
 			else{
 				p0 = pathf("%s/creds/%s", dir, dh);
 				s = devtext(name, pub, lab, time(0), 0, 0);
@@ -2922,7 +2936,7 @@ lisaaomistaja(char *h, Attr *a, void *arg)
 	char **o, *v;
 
 	t = arg;
-	if(t->vajaa || !ishash(h) || (v = aval(a, "name")) == nil)
+	if(t->vajaa || !ishash(h) || (v = aval(a, "name")) == nil || ispending(a))
 		return;
 	if((o = realloc(t->omistaja, (t->n+1)*sizeof *o)) == nil){
 		t->vajaa = 1;
@@ -3188,8 +3202,13 @@ setstate(char *name, char *state)
 	free(p);
 	freeattrs(a);
 	/* a disabled account's sessions end even if keyfs fails below */
-	if(strcmp(state, "active") != 0)
+	if(strcmp(state, "active") != 0){
 		endsessions(name, nil);
+		if(i >= 0 && (a = recovery(name)) != nil){
+			freeattrs(a);
+			cancelrecovery(name, "disable");
+		}
+	}
 	if(i < 0)
 		return "can not keep the account";
 	if(keyfswrite(name, "status", strcmp(state, "active") == 0 ? "ok" : "disabled",
