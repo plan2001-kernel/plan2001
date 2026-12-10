@@ -91,9 +91,17 @@ class Kone:
     def komento(self):
         muuttujat = os.path.join(self.tyohak, "vars.fd")
         shutil.copyfile(self.ovmf.muuttujat, muuttujat)
+        # KVM:n kanssa vieraalle isännän CPU-malli: oletusmalli (qemu64)
+        # pyytää AMD:n svm-ominaisuutta, ja Intel-isännillä (esim. AWS:n
+        # GitHub-runnerit) OVMF jumittui ennen ytimen käynnistystä.
+        # Ilman /dev/kvm:ää TCG oletusmallilla kuten ennenkin.
+        if os.access("/dev/kvm", os.R_OK | os.W_OK):
+            kiihdytys = ["-machine", self.kone + ",accel=kvm", "-cpu", "host"]
+        else:
+            kiihdytys = ["-machine", self.kone + ",accel=tcg"]
         k = [
             os.environ.get("QEMU", "qemu-system-x86_64"),
-            "-machine", self.kone + ",accel=kvm:tcg",
+            *kiihdytys,
             "-m", self.muisti, "-smp", self.cpu,
             "-drive", "if=pflash,format=raw,readonly=on,file=" + self.ovmf.koodi,
             "-drive", "if=pflash,format=raw,file=" + muuttujat,
