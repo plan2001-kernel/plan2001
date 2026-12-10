@@ -1,9 +1,12 @@
 </$objtype/mkfile
 
 # etherws, the WebSockets' end on a server: accountd's /account
-# connections (README.md) from ../accounts
-TARG=etherws
-OFILES=conn.$O
+# connections (README.md) from ../accounts; ws9p, 9P over a WebSocket
+# for a browser client as the session's account (README.md); ws.c their
+# WebSocket
+TARG=etherws ws9p
+OFILES=conn.$O ws.$O
+HFILES=ws.h
 LIB=/$objtype/lib/libwebauthn.a
 BIN=/$objtype/bin/aux
 
