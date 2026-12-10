@@ -3,6 +3,8 @@ on:
   pull_request:
     paths:
       - 'sys/src/cmd/ethergw/**'
+      - 'sys/lib/ws9p/**'
+      - 'sys/src/cmd/exportfs/**'
       - 'sys/src/9/pc64/shared/sdiahci.c'
       - 'tools/test/ahci*'
       - 'tools/native-amd64/ci-image'
@@ -37,6 +39,8 @@ jobs:
           if grep -Eq '^(sys/src/9/pc64/shared/sdiahci\.c|tools/test/ahci(-image|\.c)?|tools/native-amd64/ci-image)$' /tmp/pr-changed; then
             echo 'ahci=true' >> "$GITHUB_OUTPUT"
           fi
+      - name: Browser 9P client
+        run: node --test sys/lib/ws9p/
       - name: Protect CWFS and kernel from Room changes
         if: github.event_name == 'pull_request'
         env:
