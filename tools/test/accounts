@@ -103,6 +103,7 @@ LAHTEET = [
     ("sys/src/cmd/ethergw/ws.h", "/sys/src/cmd/ethergw/ws.h"),
     ("sys/src/cmd/ethergw/ws.c", "/sys/src/cmd/ethergw/ws.c"),
     ("sys/src/cmd/ethergw/ws9p.c", "/sys/src/cmd/ethergw/ws9p.c"),
+    ("sys/src/cmd/exportfs/exportsrv.c", "/sys/src/cmd/exportfs/exportsrv.c"),
 ]
 
 
@@ -388,8 +389,9 @@ class Testi:
         # mk -a: kuvan binäärien aikaleimat voivat olla tuotujen lähteiden jälkeen
         # (käännöskoneen kello), jolloin mk pitäisi ne ajan tasalla ja testi ajaisi kuvan omia
         t = self.aja("cd /sys/src/libwebauthn && mk -a install >[2=1] && cd /sys/src/cmd/accounts && mk -a install >[2=1]"
-                     " && cd /sys/src/cmd/ethergw && mk -a install >[2=1]", aikaraja=900)
-        self.tk.ok("vieras: libwebauthn, auth/accountd, account, asuser, aux/etherws käännetty (amd64)",
+                     " && cd /sys/src/cmd/ethergw && mk -a install >[2=1]"
+                     " && cd /sys/src/cmd/exportfs && mk -a install >[2=1]", aikaraja=900)
+        self.tk.ok("vieras: libwebauthn, auth/accountd, account, asuser, aux/etherws, exportfs käännetty (amd64)",
                    t.koodi == 0, t.stdout[-1500:] + t.status)
         if t.koodi != 0:
             raise vm9.VirheVM("käännös")
@@ -948,6 +950,16 @@ class Testi:
         t2, r2 = w.open(1) if t == 111 else (None, None)
         t3, d = w.read(1) if t2 == 113 else (None, b"")
         tk.ok("ws9p: alice lukee oman 600-tiedostonsa", t3 == 117 and d == b"salaisuus\n", (t, t2, t3, d))
+        w.clunk(1)
+        # Tcreate olemassa olevaan nimeen on virhe (open(5)), ei katkaisu
+        w.walk(0, 1, "usr", "alice")
+        t, r = w.rpc(114, struct.pack("<I", 1) + _p9("s") + struct.pack("<IB", 0o600, 1))
+        w.clunk(1) if t != 107 else None
+        w.walk(0, 1, "usr", "alice", "s")
+        w.open(1)
+        t2, d = w.read(1)
+        tk.ok("ws9p: Tcreate olemassa olevaan -> Rerror, sisältö ennallaan",
+              t == 107 and "exist" in str(r) and d == b"salaisuus\n", (t, r, d))
         w.clunk(1)
         t, r = w.walk(0, 2, "adm", "keys")
         tk.ok("ws9p: -P rajaa /adm:n pois", t != 111 or struct.unpack("<H", r[:2])[0] < 2, (t, r))
