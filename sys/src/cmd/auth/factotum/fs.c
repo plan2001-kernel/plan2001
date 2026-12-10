@@ -399,11 +399,25 @@ fsopen(Req *r)
 	}
 
 	r->fid->aux = fss = emalloc(sizeof(Fsstate));
+	incref(&fss->ref);
 	fss->phase = Notstarted;
 	fss->sysuser = r->fid->uid;
 	fss->attr = nil;
 	strcpy(fss->err, "factotum/fs.c no error");
 	respond(r, nil);
+}
+
+/*
+ * viimeinen viittaus: lukkoa ei pidä kukaan, koska lukon ottajat
+ * (fsrpcio, confirm.c) pitävät omaa viittaustaan sen vapauttamiseen asti
+ */
+void
+fsstatefree(Fsstate *fss)
+{
+	if(fss->ps)
+		(*fss->proto->close)(fss);
+	_freeattr(fss->attr);
+	free(fss);
 }
 
 static void
@@ -422,12 +436,13 @@ fsdestroyfid(Fid *fid)
 	fss = fid->aux;
 	if(fss == nil)
 		return;
-	qlock(fss);
-	if(fss->ps)
-		(*fss->proto->close)(fss);
-	_freeattr(fss->attr);
-	qunlock(fss);
-	free(fss);
+	/*
+	 * ei qlock(fss):ää: fsrpcio:n respond voi tuhota fidin (rinnakkainen
+	 * Tclunk on jo pudottanut fidin viittauksen) ja pitää silloin itse
+	 * samaa lukkoa
+	 */
+	if(decref(&fss->ref) == 0)
+		fsstatefree(fss);
 }
 
 static char*
@@ -495,6 +510,8 @@ fsrpcio(Req *r)
 		respond(r, "too much activity");
 		return;
 	}
+	/* respondin jälkeen r ja sen fid voivat olla poissa, fss ei */
+	incref(&fss->ref);
 	srvrelease(srv);
 	qlock(fss);
 	if(r->ifcall.type == Tread)
@@ -502,6 +519,8 @@ fsrpcio(Req *r)
 	else
 		rpcwrite(r);
 	qunlock(fss);
+	if(decref(&fss->ref) == 0)
+		fsstatefree(fss);
 	srvacquire(srv);
 }
 

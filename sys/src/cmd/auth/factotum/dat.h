@@ -46,6 +46,7 @@ typedef struct State State;
 struct Fsstate
 {
 	QLock;
+	Ref	ref;	/* fid ja lukon ottajat (fsrpcio, confirm.c); viimeinen vapauttaa */
 	char *sysuser;	/* user according to system */
 
 	/* keylist, protolist */
@@ -160,6 +161,7 @@ extern	char		*mtpt;
 extern	char		*service;
 extern	Proto 	*prototab[];
 extern	Keyring	*ring;
+void fsstatefree(Fsstate*);
 
 /* log.c */
 void flog(char*, ...);

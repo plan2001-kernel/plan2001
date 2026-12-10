@@ -806,6 +806,8 @@ srvacquire(Srv *srv)
 {
 	incref(&srv->sref);
 	qlock(&srv->slock);
+	/* srvreleasen viittaus: palvelin ei sulkeudu vapautetun prosessin alta */
+	decref(&srv->rref);
 }
 
 static void
@@ -817,6 +819,12 @@ resetstack(void *arg)
 void
 srvrelease(Srv *srv)
 {
+	/*
+	 * vapautettu prosessi palaa srvacquiren kautta palvelusilmukkaan:
+	 * jos sen respond vastaisi viimeiseen pyyntöön, srvclose vapauttaisi
+	 * puskurit ja poolit sen alta (rref 0, sref 0)
+	 */
+	incref(&srv->rref);
 	if(decref(&srv->sref) == 0){
 		incref(&srv->sref);
 		if(srv->forker == srvforker)
