@@ -2,7 +2,8 @@
 <!--
  The accounts' page (README.md, "Accounts and passkeys"): a Plan 9
  account made with an invitation (#invite=CODE) and this device's key
- (WebCrypto, non-extractable; #107), signed in to with it, other devices
+ (WebCrypto, non-extractable; #107; #invite=CODE&auto makes it at once,
+ the device named after its system and browser), signed in to with it, other devices
  paired (#pair=CODE), a recovery's new device attached (#recover=CODE).
  A passkey still signs in an older account, and the page then adds this
  device's key.  auth/accountd answers on this origin's /account
@@ -44,7 +45,7 @@ small { opacity: .75; }
 
 <section id="enroll" hidden>
 <p>An invitation for the account <b id="enrollname"></b>.  This device keeps the account's key; nothing to type or remember.</p>
-<label>Name for this device <input id="enrolllabel" maxlength="64" placeholder="e.g. work laptop"></label>
+<label>Name for this device (optional) <input id="enrolllabel" maxlength="64" placeholder="e.g. work laptop"></label>
 <p><button class="main" id="enrollbutton">Make the account on this device</button></p>
 </section>
 
