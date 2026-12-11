@@ -4,9 +4,16 @@
 
 This README is the project's authoritative software specification and list of goals. It describes intended behavior, not a claim that every target is already implemented.
 
+## Status
+
+**Proof of concept** (December 2026). Too many features and tests are new for the whole to count as alpha testing yet.
+- Alpha testing: 24 December 2026 to 11 March 2027.
+- Beta testing: from 11 March 2027.
+- plan2001.com is a test server, so that testing uses real certificates and phones on the internet. Updates aim to keep its data, but a clean start is acceptable.
+
 ## Foundation and source of truth
 
-- **Own source tree:** the kernel and base system are this repository's ordinary source in 9front's directory layout, with no lock-driven assembly and no patch stack. `upstream/9front.reviewed` names the 9front commit and tree SHA the tree was last reviewed against (canonical source `git://git.9front.org/plan9front/9front`, branch `front`, mirror `https://github.com/9front/9front.git`) and the SHA256-pinned 9front release used only to bootstrap the first compilers. The tree starts as the exact assembled tree of the last lock (9front commit `d7e009b7866219fa6b2302941b939759ef2c2b68` with Plan2001's patches, overlays and reduction); earlier revisions of this repository remain reproducible from their `upstream/9front.lock` and `patches/9front/`. 9front changes are taken in deliberately by review (*Upstream review*), never by following a moving branch: every build is a commit of this repository. The version running on plan2001.com is frozen for now; development continues in branches and CI.
+- **Own source tree:** the kernel and base system are this repository's ordinary source in 9front's directory layout, with no lock-driven assembly and no patch stack. `upstream/9front.reviewed` names the 9front commit and tree SHA the tree was last reviewed against (canonical source `git://git.9front.org/plan9front/9front`, branch `front`, mirror `https://github.com/9front/9front.git`) and the SHA256-pinned 9front release used only to bootstrap the first compilers. The tree starts as the exact assembled tree of the last lock (9front commit `d7e009b7866219fa6b2302941b939759ef2c2b68` with Plan2001's patches, overlays and reduction); earlier revisions of this repository remain reproducible from their `upstream/9front.lock` and `patches/9front/`. 9front changes are taken in deliberately by review (*Upstream review*), never by following a moving branch: every build is a commit of this repository. During proof of concept and alpha, plan2001.com is a test server that runs `main` with the owner's approval (see *Status*).
 - **Authoritative native boot:** this repository's `main` branch contains the modern UEFI boot implementation and shared BootInfo ABI. Its implemented EFI/ESP boot path, including boot via GRUB and booting an installed system from its own disk, **must be preserved**, not redesigned or reverted to legacy boot.
 - **Repository authority:** `plan2001-kernel/plan2001` on `main`, including its own kernel and base source tree, is the sole authoritative operating-system implementation. `plan2001-kernel/room` on `main` owns the separate Room application. The archived `plan2001-kernel/kernel` repository is retained only as a historical object-system (GE/O) reference, never as a boot, kernel or build dependency. The former `userland`, `plan9-wasm32` and `monolith` repositories are obsolete and may be deleted. Do not fetch, build from, import from, or rely on them for current development; use this repository's source and history instead. Current repositories that build on this one are listed under *Related repositories*.
 - **Selected software:** retain explicitly approved improvements and applications from previous work, including **9pterm** (the host-native, nongraphical drawterm variant), corrected host-native drawterm, and WireGuard. **Host applications are not 9front user programs**: keep their complete source and host build under a separate auxiliary application area outside the OS source tree. The host-native 9pterm build uses host `cc`, `GUI=none` and `-DNINEPTERM`; maintain the implementation in this repository. Host GCC/cc is permitted for these host tools and existing build helpers; this does not change 9front's native compiler model. Do not import unrelated experiments or duplicate one application under multiple names.
@@ -141,6 +148,8 @@ Native services (auth 567, rcpu 17019, 9P 17020) listen only on the tunnel addre
 - `/sys/log/*` must stay `a-rw-rw--w-` (`chmod 662; chmod +a`): rc-httpd runs as none.
 
 ### Releases and the production version
+
+**Until beta (11 March 2027)** plan2001.com is a test server: `main` is deployed there with the owner's approval, without an update window, and no `prod` tags are made. The practice below applies from beta onwards.
 
 plan2001.com runs a frozen release; `main` is development and is normally ahead of it. Production changes only with the owner's explicit approval.
 
