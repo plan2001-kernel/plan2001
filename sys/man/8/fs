@@ -447,6 +447,23 @@ the background dump process.
 .B touchsb
 Verify that the superblock on the WORM is readable, ignoring the cached copy.
 .TP
+.BI roroot " block
+Point the cache's dump root at
+.IR block ,
+which must hold the root directory of an earlier dump
+(as listed by
+.BR prchain ).
+A dump that fails part way can leave the cache naming a dump root that
+never reached the WORM; every later dump and every attach to
+.B dump
+then fails, the dump with
+.BR "dump: bad" .
+After
+.BR roroot ,
+the next dump continues the history from
+.IR block ;
+the failed dump's day is missing from it.
+.TP
 .BR blockcmp " [\fIwbno\fP] [\fIcbno\fP]
 Compares the WORM block
 .I wbno

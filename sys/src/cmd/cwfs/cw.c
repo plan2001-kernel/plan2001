@@ -1799,6 +1799,53 @@ prchain(Device *dev, Off m, int flg)
 	putbuf(p);
 }
 
+/*
+ * Dump-juuren korjaus (cwcmd roroot BLOCK): kesken kaatunut dump voi jättää
+ * välimuistin otsakkeen osoittamaan ro-juureen, jota ei koskaan kirjoitettu
+ * WORMiin (tunniste Tnone).  Silloin jokainen seuraava dump ja dump-puun
+ * liittäminen epäonnistuvat siihen.  Tämä palauttaa otsakkeen ro-juuren
+ * aiempaan ehjään juureen (cwcmd prchain 0 1 näyttää ne).  Lohkon on oltava
+ * juurihakemisto (Tdir, QPROOT); muuta ei muuteta.  Seuraava dump jatkaa
+ * historiaa siitä, ja kaatuneen dumpin päivä puuttuu dump-puusta.
+ */
+static void
+setroroot(Device *dev, Off a)
+{
+	Iobuf *p;
+	Cache *h;
+	Cw *cw;
+	Off old;
+
+	cw = dev->private;
+	wlock(&mainlock);
+	if(a <= 0 || a >= cwsize(dev)){
+		print("cwcmd roroot: %lld is outside the file system\n", (Wideoff)a);
+		goto out;
+	}
+	p = getbuf(dev, a, Brd);
+	if(!p || checktag(p, Tdir, QPROOT)){
+		print("cwcmd roroot: block %lld is not a dump root\n", (Wideoff)a);
+		if(p)
+			putbuf(p);
+		goto out;
+	}
+	putbuf(p);
+	p = getbuf(cw->cdev, CACHE_ADDR, Brd|Bmod|Bimm|Bres);
+	if(!p || checktag(p, Tcache, QPSUPER)){
+		print("cwcmd roroot: cache header unreadable\n");
+		if(p)
+			putbuf(p);
+		goto out;
+	}
+	h = (Cache*)p->iobuf;
+	old = h->roraddr;
+	h->roraddr = a;
+	putbuf(p);
+	print("dump root %lld -> %lld\n", (Wideoff)old, (Wideoff)a);
+out:
+	wunlock(&mainlock);
+}
+
 void
 touchsb(Device *dev)
 {
@@ -2190,6 +2237,7 @@ cmd_cwcmd(int argc, char *argv[])
 		print("\tcwcmd prchain [start] [bakflg]\n");
 		print("\tcwcmd searchtag [start] [tag] [blocks]\n");
 		print("\tcwcmd touchsb\n");
+		print("\tcwcmd roroot block\n");
 		print("\tcwcmd savecache\n");
 		print("\tcwcmd loadcache [dskno]\n");
 		print("\tcwcmd morecache dskno [count]\n");
@@ -2265,6 +2313,13 @@ cmd_cwcmd(int argc, char *argv[])
 		prchain(dev, a, s1);
 	} else if(strcmp(arg, "touchsb") == 0)
 		touchsb(dev);
+	else if(strcmp(arg, "roroot") == 0) {
+		if(argc < 3) {
+			print("cwcmd roroot: block address required\n");
+			return;
+		}
+		setroroot(dev, number(argv[2], 0, 10));
+	}
 	else if(strcmp(arg, "savecache") == 0)
 		savecache(dev);
 	else if(strcmp(arg, "loadcache") == 0) {
