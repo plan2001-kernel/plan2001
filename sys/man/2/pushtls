@@ -1,6 +1,6 @@
 .TH PUSHTLS 2
 .SH NAME
-pushtls, tlsClient, tlsServer, initThumbprints, freeThumbprints, okThumbprint, okCertificate, readcert, readcertchain \- attach TLS1 or SSL3 encryption to a communication channel
+pushtls, tlsClient, tlsServer, initThumbprints, freeThumbprints, okThumbprint, okCertificate, readcert, readcertchain, freepemchain, X509verifychain \- attach TLS1 or SSL3 encryption to a communication channel
 .SH SYNOPSIS
 .B #include <u.h>
 .br
@@ -27,6 +27,14 @@ uchar *readcert(char *filename, int *pcertlen)
 .PP
 .B
 PEMchain *readcertchain(char *filename)
+.PP
+.B
+void	freepemchain(PEMChain *chain)
+.PP
+.B
+char	*X509verifychain(uchar *cert, int ncert, PEMChain *inter,
+.B
+		PEMChain *anchors, char *host, long now)
 .PP
 .B
 Thumbprint *initThumbprints(char *ok, char *crl, char *tag)
@@ -113,6 +121,7 @@ typedef struct TLSconn {
 	char	*sessionConst;	/* opt IN  session constant */
 	char	*serverName;	/* opt IN  server name */
 	char	*pskID;		/* opt IN  pre-shared key ID */
+	PEMChain *peer;		/* OUT    client: server's chain after cert */
 } TLSconn;
 .EE
 .PP
@@ -209,11 +218,50 @@ the server can present extra certificate evidence
 to establish the chain of trust to a root authority
 known to the client.
 .PP
+After
+.IR tlsClient ,
+.I cert
+holds the server's own certificate and
+.I peer
+the other certificates the server sent, in DER and in the order received
+(free with
+.IR freepemchain ).
+.I X509verifychain
+verifies them to a trust anchor:
+every signature on the path (SHA-2 with RSA or ECDSA),
+validity times against
+.IR now ,
+that each issuing certificate is a CA (basicConstraints),
+and that
+.I host
+matches a dNSName in the server certificate's subjectAltName
+(a leftmost
+.B *
+label matches exactly one label; the common name is not used).
+.I Anchors
+are trusted as they are, typically
+.BR readcertchain("/sys/lib/tls/push.pem") .
+It returns nil when the chain is good, otherwise a static error string;
+callers must refuse the connection then.
+Name constraints, path length limits and revocation are not checked.
+.PP
 .I Conn
 is not required for the ongoing conversation and may
 be freed by the application whenever convenient.
 .SH EXAMPLES
-Start the client half of TLS and check the remote certificate:
+Start the client half of TLS and verify the server's chain and name:
+.IP
+.EX
+conn = (TLSconn*)mallocz(sizeof *conn, 1);
+conn->serverName = host;
+fd = tlsClient(fd, conn);
+err = X509verifychain(conn->cert, conn->certlen, conn->peer,
+	anchors, host, time(0));
+if(err != nil)
+	sysfatal("%s: %s", host, err);
+.EE
+.PP
+Start the client half of TLS and check the remote certificate by thumbprint:
 .IP
 .EX
 conn = (TLSconn*)mallocz(sizeof *conn, 1);
@@ -237,6 +285,9 @@ fd = tlsServer(fd, conn);
 .TP 
 .B /sys/lib/tls
 thumbprints of trusted services
+.TP
+.B /sys/lib/tls/push.pem
+trust anchors of the Web Push services
 .TP 
 .B /sys/lib/ssl
 PEM certificate files

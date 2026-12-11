@@ -402,6 +402,7 @@ RSApriv*	asn1toRSApriv(uchar*, int);
 void		asn1dump(uchar *der, int len);
 uchar*		decodePEM(char *s, char *type, int *len, char **new_s);
 PEMChain*	decodepemchain(char *s, char *type);
+void		freepemchain(PEMChain *c);
 uchar*		X509rsagen(RSApriv *priv, char *subj, ulong valid[2], int *certlen);
 uchar*		X509rsareq(RSApriv *priv, char *subj, int *certlen);
 char*		X509rsaverify(uchar *cert, int ncert, RSApub *pk);
@@ -418,6 +419,7 @@ int		asn1encodedigest(DigestState* (*fun)(uchar*, ulong, uchar*, DigestState*),
 			uchar *digest, uchar *buf, int len);
 
 int		X509digestSPKI(uchar *, int, DigestState* (*)(uchar*, ulong, uchar*, DigestState*), uchar *);
+char*		X509verifychain(uchar *cert, int ncert, PEMChain *inter, PEMChain *anchors, char *host, long now);
 
 /*
  * elgamal
@@ -525,6 +527,7 @@ typedef struct TLSconn{
 	char	*sessionConst;
 	char	*serverName;
 	char	*pskID;
+	PEMChain*peer;	/* client output: server's certificates after cert (DER), see X509verifychain */
 } TLSconn;
 
 /* tlshand.c */

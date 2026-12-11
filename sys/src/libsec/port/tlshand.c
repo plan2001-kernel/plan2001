@@ -91,7 +91,8 @@ typedef struct TlsConnection{
 	int erred;		// set when tlsError called
 	int (*trace)(char*fmt, ...); // for debugging
 	int version;	// protocol we are speaking
-	Bytes *cert;	// server certificate; only last - no chain
+	Bytes *cert;	// server certificate (leaf)
+	PEMChain *chain;	// server's certificates after the leaf (DER), for X509verifychain
 
 	int cipher;
 	int nsecret;	// amount of secret data to init keys
@@ -372,6 +373,7 @@ static int setVersion(TlsConnection *c, int version);
 static int setSecrets(TlsConnection *c, int isclient);
 static int finishedMatch(TlsConnection *c, Finished *f);
 static void tlsConnectionFree(TlsConnection *c);
+static PEMChain* certchain(Bytes **certs, int n);
 
 static int isDHE(int tlsid);
 static int isECDHE(int tlsid);
@@ -616,6 +618,8 @@ tlsClient(int fd, TLSconn *conn)
 		conn->certlen = 0;
 		conn->cert = nil;
 	}
+	conn->peer = tls->chain;	/* kutsuja vapauttaa: freepemchain */
+	tls->chain = nil;
 	conn->sessionIDlen = 0;
 	conn->sessionID = nil;
 	if(conn->sessionKey != nil
@@ -1123,6 +1127,7 @@ tlsClient2(int ctl, int hand,
 			goto Err;
 		}
 		c->cert = makebytes(m.u.certificate.certs[0]->data, m.u.certificate.certs[0]->len);
+		c->chain = certchain(m.u.certificate.certs+1, m.u.certificate.ncert-1);
 		if(!msgRecv(c, &m))
 			goto Err;
 	} else if(psklen == 0) {
@@ -2097,6 +2102,27 @@ finishedMatch(TlsConnection *c, Finished *f)
 
 // free memory associated with TlsConnection struct
 //		(but don't close the TLS channel itself)
+// palvelimen lähettämät välivarmenteet järjestyksessä (DER); tarkistus X509verifychain
+static PEMChain*
+certchain(Bytes **certs, int n)
+{
+	PEMChain *first, **last, *p;
+	int i;
+
+	first = nil;
+	last = &first;
+	for(i = 0; i < n; i++){
+		p = emalloc(sizeof(PEMChain));
+		p->next = nil;
+		p->pemlen = certs[i]->len;
+		p->pem = emalloc(p->pemlen);
+		memcpy(p->pem, certs[i]->data, p->pemlen);
+		*last = p;
+		last = &p->next;
+	}
+	return first;
+}
+
 static void
 tlsConnectionFree(TlsConnection *c)
 {
@@ -2113,6 +2139,7 @@ tlsConnectionFree(TlsConnection *c)
 	factotum_rsa_close(c->sec->rpc);
 	rsapubfree(c->sec->rsapub);
 	freebytes(c->cert);
+	freepemchain(c->chain);
 
 	memset(c, 0, sizeof(*c));
 	free(c);
