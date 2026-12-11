@@ -124,6 +124,17 @@ async function signedIn(tok, who, expires, text) {
 	proceed();
 }
 
+// laitteen oletusnimi, kun nimeä ei anneta: käyttöjärjestelmä ja selain
+// (esim. "Android, Firefox"); tilisivun laitelistassa nimen voi tunnistaa
+function deviceName() {
+	const u = navigator.userAgent;
+	const os = /Android/.test(u) ? 'Android' : /iPhone|iPad/.test(u) ? 'iOS' : /Windows/.test(u) ? 'Windows'
+		: /Mac OS X/.test(u) ? 'macOS' : /Linux/.test(u) ? 'Linux' : '';
+	const br = /Firefox\//.test(u) ? 'Firefox' : /Edg\//.test(u) ? 'Edge' : /Chrome\//.test(u) ? 'Chrome'
+		: /Safari\//.test(u) ? 'Safari' : '';
+	return [os, br].filter(Boolean).join(', ');
+}
+
 async function enroll() {
 	const invite = fragment('invite');
 	const c = await connect();
@@ -131,7 +142,7 @@ async function enroll() {
 		const [, chal, name] = answer(await c.ask(`challenge denroll ${invite}`)).split(' ');
 		const k = await newKey();
 		const [, tok, who, expires] = await withKey(name, k, async () =>
-			answer(await c.ask(`denroll ${invite} ${await signed(k, 'enroll', chal)} ${label($('enrolllabel').value)}`)).split(' '));
+			answer(await c.ask(`denroll ${invite} ${await signed(k, 'enroll', chal)} ${label($('enrolllabel').value || deviceName())}`)).split(' '));
 		history.replaceState(null, '', location.pathname);	// the invitation is used up
 		await signedIn(tok, who, expires, `The account ${who} is made on this device.`);
 	} finally { c.close(); }
@@ -390,6 +401,13 @@ async function start() {
 			const [, , name] = answer(await once(`challenge denroll ${invite}`)).split(' ');
 			$('enrollname').textContent = name;
 			status('');
+			// #invite=CODE&auto: palvelu (Room) kysyi jo nimen; tili tehdään heti,
+			// laitteen nimenä deviceName(), ja #continue vie takaisin palveluun
+			if (fragment('auto') !== null) {
+				$('enroll').hidden = true;
+				status(`Making the account ${name} on this device…`);
+				await enroll();
+			}
 		});
 		return;
 	}
