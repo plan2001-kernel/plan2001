@@ -90,6 +90,9 @@
  *	unrecover NAME | recoveries	(NAME BY open|pending EXPIRES|DUE rivi kukin)
  *	session TOKEN			<- ok NAME EXPIRES	(the session's active account;
  *					aux/ethernetd's network permission, no key)
+ *	sessioncred TOKEN		<- ok NAME CRED	(the session's active account and
+ *					the passkey or device key it signed in with; Room's
+ *					push subscriptions follow a removed device)
  *	asuser TOKEN			<- ok NAME DOM KEY	(auth/asuser's: the
  *					session's user, the dp9ik key's hex)
  * An invitation names the account (a new name, NAME [a-z][a-z0-9]{1,26},
@@ -782,9 +785,18 @@ newsession(char *name, char *credh, char *tok, int ntok, long *expires)
 	qunlock(&sesslk);
 }
 
+static char*	findsessioncred(char*, long*, long*, char**);
+
 /* the session tok names (its user's name, malloced), those ended gone */
 static char*
 findsession(char *tok, long *created, long *expires)
+{
+	return findsessioncred(tok, created, expires, nil);
+}
+
+/* findsession, ja lisäksi istunnon laiteavain tai passkey (credh) kutsujan vapautettavaksi */
+static char*
+findsessioncred(char *tok, long *created, long *expires, char **credh)
 {
 	uchar h[SHA2_256dlen];
 	Sess *s, **l;
@@ -810,6 +822,8 @@ findsession(char *tok, long *created, long *expires)
 				*created = s->created;
 			if(expires != nil)
 				*expires = s->expires;
+			if(credh != nil)
+				*credh = strdup(s->credh);
 		}
 		l = &s->next;
 	}
@@ -3372,6 +3386,21 @@ adminreq(Conn *c, char **f, int nf)
 				free(name);
 				return;
 			}
+			free(name);
+		}
+	}else if(nf == 2 && strcmp(f[0], "sessioncred") == 0){
+		/* Roomin push-tilaus laitteeseen: tilin nimi ja istunnon avaimen tunniste,
+		 * jotta poistetun laitteen tilaus voidaan poistaa (room#10) */
+		why = "no such session";
+		if((name = findsessioncred(f[1], nil, nil, &s)) != nil){
+			why = "the account is not enabled";
+			if(accountactive(name) && keyenabled(name)){
+				reply(c, "ok %s %s", name, s);
+				free(s);
+				free(name);
+				return;
+			}
+			free(s);
 			free(name);
 		}
 	}else if(nf == 2 && strcmp(f[0], "asuser") == 0){
