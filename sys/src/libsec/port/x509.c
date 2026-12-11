@@ -2367,6 +2367,272 @@ X509rsaverify(uchar *cert, int ncert, RSApub *pk)
 	return e;
 }
 
+/* ------- Varmenneketjun tarkistus (plan2001#134) ---------- */
+
+static Ints15 oid_basicConstraints = {4, 2, 5, 29, 19 };
+static Ints15 oid_subjectAltName2 = {4, 2, 5, 29, 17 };
+
+/*
+ * Laajennuksen arvo (extnValue) kopiona tai nil.  Extension ::= SEQUENCE
+ * { extnID, critical BOOLEAN DEFAULT FALSE, extnValue OCTET STRING }:
+ * kriittisyyslippu on valinnainen, joten arvo on luettelon viimeinen.
+ */
+static Bytes*
+extvalue(Bytes *ext, Ints *want)
+{
+	Elem eext;
+	Elist *el, *l;
+	Ints *oid;
+	Bytes *v, *r;
+
+	if(ext == nil || decode(ext->data, ext->len, &eext) != ASN_OK)
+		return nil;
+	r = nil;
+	if(is_seq(&eext, &el))
+		for(; el != nil; el = el->tl){
+			if(!is_seq(&el->hd, &l) || elistlen(l) < 2)
+				continue;
+			if(!is_oid(&l->hd, &oid) || !ints_eq(oid, want))
+				continue;
+			while(l->tl != nil)
+				l = l->tl;
+			if(is_octetstring(&l->hd, &v))
+				r = makebytes(v->data, v->len);
+			break;
+		}
+	freevalfields(&eext.val);
+	return r;
+}
+
+/* basicConstraints cA: vain CA saa allekirjoittaa toisen varmenteen */
+static int
+iscacert(CertX509 *c)
+{
+	Bytes *v;
+	Elem e;
+	Elist *el;
+	int ca;
+
+	if((v = extvalue(c->ext, (Ints*)&oid_basicConstraints)) == nil)
+		return 0;
+	ca = 0;
+	if(decode(v->data, v->len, &e) == ASN_OK){
+		if(is_seq(&e, &el) && el != nil
+		&& el->hd.tag.class == Universal && el->hd.tag.num == BOOLEAN)
+			is_int(&el->hd, &ca);
+		freevalfields(&e.val);
+	}
+	freebytes(v);
+	return ca;
+}
+
+/* UTCTime VVKKPPTTMMSSZ tai GeneralizedTime VVVVKKPPTTMMSSZ sekunneiksi; -1 = virhe */
+static vlong
+certtime(char *s)
+{
+	int i, n, f[6], y, m, d;
+	vlong days;
+
+	if(s == nil)
+		return -1;
+	n = strlen(s);
+	if(n != 13 && n != 15 || s[n-1] != 'Z')
+		return -1;
+	for(i = 0; i < n-1; i++)
+		if(s[i] < '0' || s[i] > '9')
+			return -1;
+	if(n == 13){
+		y = (s[0]-'0')*10 + s[1]-'0';
+		y += y >= 50 ? 1900 : 2000;
+		s += 2;
+	}else{
+		y = (s[0]-'0')*1000 + (s[1]-'0')*100 + (s[2]-'0')*10 + s[3]-'0';
+		s += 4;
+	}
+	for(i = 0; i < 5; i++)
+		f[i] = (s[2*i]-'0')*10 + s[2*i+1]-'0';
+	m = f[0], d = f[1];
+	if(m < 1 || m > 12 || d < 1 || d > 31 || f[2] > 23 || f[3] > 59 || f[4] > 60)
+		return -1;
+	/* päivät 1970-01-01:stä (gregoriaaninen kalenteri) */
+	if(m <= 2)
+		y--;
+	days = 365LL*y + y/4 - y/100 + y/400 + (153*(m + (m > 2 ? -3 : 9)) + 2)/5 + d - 1 - 719468;
+	return ((days*24 + f[2])*60 + f[3])*60 + f[4];
+}
+
+static int
+certvalid(CertX509 *c, vlong now)
+{
+	vlong a, b;
+
+	a = certtime(c->validity_start);
+	b = certtime(c->validity_end);
+	return a >= 0 && b >= 0 && a <= now && now <= b;
+}
+
+/* vahvat allekirjoitukset: SHA-2 RSA:lla tai ECDSA:lla */
+static int
+strongsig(int alg)
+{
+	switch(alg){
+	case ALG_sha256WithRSAEncryption:
+	case ALG_sha384WithRSAEncryption:
+	case ALG_sha512WithRSAEncryption:
+	case ALG_sha256WithECDSA:
+	case ALG_sha384WithECDSA:
+	case ALG_sha512WithECDSA:
+		return 1;
+	}
+	return 0;
+}
+
+/* onko varmenne cert issuerin julkisella avaimella allekirjoitettu: nil = on */
+static char*
+signedby(uchar *cert, int ncert, CertX509 *issuer)
+{
+	ECdomain dom;
+	ECpub *ec;
+	RSApub *rsa;
+	char *e;
+
+	if(issuer->publickey_alg == ALG_ecPublicKey){
+		ecdominit(&dom, namedcurves[issuer->curve]);
+		ec = ecdecodepub(&dom, issuer->publickey->data, issuer->publickey->len);
+		e = ec == nil ? "bad issuer key" : X509ecdsaverify(cert, ncert, &dom, ec);
+		ecpubfree(ec);
+		ecdomfree(&dom);
+		return e;
+	}
+	if(issuer->publickey_alg == ALG_rsaEncryption){
+		rsa = asn1toRSApub(issuer->publickey->data, issuer->publickey->len);
+		e = rsa == nil ? "bad issuer key" : X509rsaverify(cert, ncert, rsa);
+		rsapubfree(rsa);
+		return e;
+	}
+	return "unsupported issuer key";
+}
+
+/* DNS-nimi: pienet/isot kirjaimet samoja; *.esim.fi vastaa yhtä vasemmanpuoleista osaa */
+static int
+namematch(char *pat, int npat, char *host)
+{
+	char *dot;
+	int nh;
+
+	nh = strlen(host);
+	if(npat >= 3 && pat[0] == '*' && pat[1] == '.'){
+		dot = strchr(host, '.');
+		if(dot == nil || dot == host)
+			return 0;
+		host = dot;
+		nh = strlen(host);
+		pat++, npat--;
+	}
+	return npat == nh && cistrncmp(pat, host, nh) == 0;
+}
+
+/* palvelimen nimi subjectAltNamen dNSName-kentissä (CN:ää ei käytetä) */
+static int
+hostmatch(CertX509 *c, char *host)
+{
+	Bytes *v, *n;
+	Elem e;
+	Elist *el;
+	int ok;
+
+	if((v = extvalue(c->ext, (Ints*)&oid_subjectAltName2)) == nil)
+		return 0;
+	ok = 0;
+	if(decode(v->data, v->len, &e) == ASN_OK){
+		if(is_seq(&e, &el))
+			for(; el != nil && !ok; el = el->tl){
+				if(el->hd.tag.class != Context || el->hd.tag.num != 2 || el->hd.val.tag != VOctets)
+					continue;
+				n = el->hd.val.u.octetsval;
+				ok = namematch((char*)n->data, n->len, host);
+			}
+		freevalfields(&e.val);
+	}
+	freebytes(v);
+	return ok;
+}
+
+/*
+ * Tarkistaa TLS-palvelimen varmenneketjun (tlsClient: TLSconn.cert ja
+ * TLSconn.peer) luotettuun juureen.  Palauttaa nil, jos ketju kelpaa,
+ * muuten virheen kuvauksen (staattinen merkkijono).  Tarkistukset:
+ * allekirjoitukset juureen asti (SHA-2, RSA tai ECDSA), voimassaoloajat,
+ * välivarmenteiden CA-merkintä (basicConstraints) ja palvelimen nimi
+ * subjectAltNamen dNSName-kentistä.  Juuret ovat luotettuja sellaisinaan
+ * (anchors, esim. readcertchain("/sys/lib/tls/push.pem")).  Ei tarkista
+ * nimirajoituksia, polun pituusrajoitusta eikä sulkulistoja.
+ */
+char*
+X509verifychain(uchar *cert, int ncert, PEMChain *inter, PEMChain *anchors, char *host, long now)
+{
+	CertX509 *cur, *c;
+	PEMChain *p;
+	uchar *der;
+	int nder, depth, found;
+	char *err;
+
+	if(cert == nil || ncert <= 0)
+		return "no server certificate";
+	if(anchors == nil)
+		return "no trust anchors";
+	if((cur = decode_cert(cert, ncert)) == nil)
+		return "cannot decode server certificate";
+	err = nil;
+	if(!certvalid(cur, now))
+		err = "server certificate expired or not yet valid";
+	else if(host == nil || !hostmatch(cur, host))
+		err = "server certificate does not match host name";
+	der = cert;
+	nder = ncert;
+	for(depth = 0; err == nil; depth++){
+		if(depth >= 8){
+			err = "certificate chain too long";
+			break;
+		}
+		if(!strongsig(cur->signature_alg)){
+			err = "weak certificate signature";
+			break;
+		}
+		/* luotettu juuri allekirjoitti nykyisen: ketju kelpaa */
+		for(p = anchors; p != nil; p = p->next){
+			if((c = decode_cert(p->pem, p->pemlen)) == nil)
+				continue;
+			found = strcmp(c->subject, cur->issuer) == 0 && certvalid(c, now) && signedby(der, nder, c) == nil;
+			freecert(c);
+			if(found){
+				freecert(cur);
+				return nil;
+			}
+		}
+		/* palvelimen lähettämä välivarmenne, joka on CA ja allekirjoitti nykyisen */
+		found = 0;
+		for(p = inter; p != nil; p = p->next){
+			if((c = decode_cert(p->pem, p->pemlen)) == nil)
+				continue;
+			if(strcmp(c->subject, cur->issuer) == 0 && iscacert(c) && certvalid(c, now)
+			&& signedby(der, nder, c) == nil){
+				freecert(cur);
+				cur = c;
+				der = p->pem;
+				nder = p->pemlen;
+				found = 1;
+				break;
+			}
+			freecert(c);
+		}
+		if(!found)
+			err = "certificate chain does not reach a trusted root";
+	}
+	freecert(cur);
+	return err;
+}
+
 /* ------- Elem constructors ---------- */
 static Elem
 Null(void)

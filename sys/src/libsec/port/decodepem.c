@@ -87,3 +87,15 @@ decodepemchain(char *s, char *type)
 	}
 	return first;
 }
+
+void
+freepemchain(PEMChain *c)
+{
+	PEMChain *n;
+
+	for(; c != nil; c = n){
+		n = c->next;
+		free(c->pem);
+		free(c);
+	}
+}
