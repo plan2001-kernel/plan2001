@@ -451,7 +451,7 @@ compresslog(Arena *a)
 		nexterror();
 	}
 	for(i = 0; i < nblks; i++){
-		blks[i] = blkalloc_lk(a, 1);
+		blks[i] = blkalloc_lk(a, 1, 0);
 		if(blks[i] == -1)
 			error(Efull);
 	}
