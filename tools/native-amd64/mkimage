@@ -9,12 +9,13 @@ levy), joka käynnistyy ilman verkkoa:
                        puu, tools/distfiles ja käännös)
 
     tools/native-amd64/mkimage [--in HAK] [--out KUVA] [--size GiB, oletus 8]
-                               [--disk sdE0] [--console 0]
+                               [--disk sdE0] [--console 0] [--fs cwfs|gefs]
 
 --in: tools/native-amd64/build:n tulokset (9pc64, bootx64.efi, root.tar).  --disk on
 levyn nimi kohdekoneessa (9frontin #S: AHCI sdE0, NVMe sdN0, ...):
 plan9.ini:n bootargs/nvram ja cwfs:n asetuslohko viittaavat siihen.
 --console 0 lisää plan9.ini:hin console=0 (sarjakonsoli, testit).
+--fs gefs: Plan 9 -osiossa nvram ja fs, juuri gefs:ssä (inst/mountgefs).
 Osiointi, FAT, cwfs ja kopiointi tehdään käännöskoneessa käännöksen omilla
 9front-työkaluilla (mkimage.rc); isäntä kirjoittaa vain GPT:n.
 """
@@ -78,11 +79,12 @@ def gpt(polku, koko, esp_mib):
         f.write(otsake(sektorit - 1, 1, sektorit - 1 - taulu))
 
 
-def plan9ini(levy, konsoli):
+def plan9ini(levy, konsoli, fs="cwfs"):
+    juuri = "fs" if fs == "gefs" else "fscache"
     rivit = [
         "bootfile=9pc64",
-        "bootargs=local!/dev/%s/fscache" % levy,
-        "nobootprompt=local!/dev/%s/fscache" % levy,
+        "bootargs=local!/dev/%s/%s" % (levy, juuri),
+        "nobootprompt=local!/dev/%s/%s" % (levy, juuri),
         "nvram=/dev/%s/nvram" % levy,
         "mouseport=ps2",
         "user=glenda",
@@ -99,6 +101,7 @@ def main():
     ap.add_argument("--size", type=int, default=8, help="levykuvan koko GiB (oletus 8; harva tiedosto)")
     ap.add_argument("--esp", type=int, default=128, help="ESP:n koko MiB (oletus 128)")
     ap.add_argument("--disk", default="sdE0")
+    ap.add_argument("--fs", choices=("cwfs", "gefs"), default="cwfs", help="juuren tiedostojärjestelmä")
     ap.add_argument("--console")
     ap.add_argument("--iso")
     ap.add_argument("--buildvm")
@@ -128,7 +131,7 @@ def main():
             ("9pc64", os.path.join(a.sisaan, "9pc64")),
             ("bootx64.efi", os.path.join(a.sisaan, "bootx64.efi")),
             ("root.tar", os.path.join(a.sisaan, "root.tar")),
-            ("plan9.ini", plan9ini(a.disk, a.console)),
+            ("plan9.ini", plan9ini(a.disk, a.console, a.fs)),
         ])
         vm = vm9.Kone([(kone, "qcow2", False, "hd"),
                        (iso, "raw", True, "cd"),
@@ -141,7 +144,7 @@ def main():
             # Plan 9 rajaa uuden tiedoston oikeudet hakemistonsa mukaan: glendan
             # /tmp (750) tekisi asennetusta /rc:stä ja /sys:stä muille lukukelvottomat
             vm.aja("rm -rf /tmp/p2 && mkdir -p /tmp/p2 && chmod 775 /tmp/p2 && cd /tmp/p2 && tar xf /dev/sdE2/data", 600)
-            vm.aja("rc /tmp/p2/mkimage.rc " + a.disk, 3600)
+            vm.aja("rc /tmp/p2/mkimage.rc %s %s" % (a.disk, a.fs), 3600)
         finally:
             vm.sammuta()
     os.replace(valmis, ulos)
