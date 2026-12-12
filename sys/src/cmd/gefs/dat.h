@@ -415,6 +415,7 @@ struct Dlist {
 
 struct Errctx {
 	long	tid;
+	int	reserve;	/* proc saa käyttää varannon (sync, sweeper, adm) */
 	char	err[128];
 	jmp_buf	errlab[Estacksz];
 	int	nerrlab;
@@ -592,6 +593,8 @@ struct Gefs {
 	Syncq	syncq[32];
 
 	int	fd;
+	char	*rawpath;	/* levyn raw-tiedosto välimuistin tyhjennykseen, nil jos ei ole */
+	QLock	flushlk;
 	Along	rdonly;
 	int	noauth;
 

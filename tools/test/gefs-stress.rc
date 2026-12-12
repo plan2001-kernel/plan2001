@@ -1,0 +1,224 @@
+#!/bin/rc
+# GEFS:n rasitustesti kertakäyttöisellä levyllä (tools/test/gefs-stress).
+#
+#	gefs-stress.rc GEFS LEVY VAIHE
+#
+# GEFS on testattava binääri, LEVY tyhjä levy (reamataan).  Vaiheet:
+#	full	levy täyteen, sync, poisto ja uudelleenkirjoitus; levy ei
+#		saa jäädä vain luku -tilaan eikä jumiin
+#	crash	kirjoitusta, prosessin kaatuminen ilman synciä, replay ja
+#		check; synkatun datan on säilyttävä
+#	load	rinnakkaisia kirjoittajia, poistoja ja tilannevedoksia,
+#		lopuksi check
+#	ctlcheck	check adm-liitoksen ctl-tiedoston kautta
+rfork ne
+# apuvaiheet: build LÄHDE KOHDE (käännös) ja cleanup (kaatuneen ajon jäänteet)
+if(~ $1 build){
+	cd $2 && mk clean >/dev/null >[2=1]
+	mk >/tmp/gs-mk.log >[2=1] || { tail -20 /tmp/gs-mk.log; exit mk }
+	cp 6.out $3 || exit cp
+	exit ''
+}
+if(~ $1 cleanup){
+	cat /tmp/gstress/gefs.log
+	for(p in `{ps | awk '$NF == "gstressfs" {print $2}'})
+		echo kill >/proc/$p/ctl
+	rm -f /srv/gstress /srv/gstress.cmd
+	unmount /n/g >[2]/dev/null
+	unmount /n/gadm >[2]/dev/null
+	exit ''
+}
+if(! ~ $#* 3){
+	echo 'käyttö: gefs-stress.rc GEFS LEVY full|crash|load|ctlcheck' >[1=2]
+	exit usage
+}
+disk=$2
+srv=gstress
+w=/tmp/gstress
+mkdir -p $w
+# testattava gefs omalla nimellään: kaatumisvaihe tappaa sen procit
+# nimen perusteella, eikä juuren gefs saa olla niiden joukossa
+gefs=$w/gstressfs
+cp $1 $gefs || exit cp
+
+fn die {
+	echo 'gefs-stress: '^$"* >[1=2]
+	exit $"*
+}
+
+fn gstart {
+	rm -f /srv/$srv /srv/$srv.cmd
+	$gefs -A -n $srv -f $disk >>$w/gefs.log >[2=1] || die 'gefs ei käynnisty'
+	for(i in `{seq 1 50}) if(! test -e /srv/$srv) sleep 0.2
+	test -e /srv/$srv || die 'gefs ei julkaissut palvelua'
+	mount -c /srv/$srv /n/g || die mount
+	mount -c /srv/$srv /n/gadm adm || die 'adm mount'
+}
+
+# prosessin kaatuminen: kaikki gefs-prosessit kuolevat ilman synciä
+fn gkill {
+	unmount /n/g >[2]/dev/null
+	unmount /n/gadm >[2]/dev/null
+	for(p in `{ps | awk '$NF == "gstressfs" {print $2}'})
+		echo kill >/proc/$p/ctl >[2]/dev/null
+	sleep 1
+	ps | awk '$NF == "gstressfs" {print}' | grep -s . && die 'gefs ei kuollut'
+	rm -f /srv/$srv /srv/$srv.cmd
+	status=''
+}
+
+fn ghalt {
+	echo sync >/n/gadm/ctl || die 'sync ennen haltia'
+	unmount /n/g
+	unmount /n/gadm
+	echo halt >>/srv/$srv.cmd
+	for(i in `{seq 1 100}) if(test -e /srv/$srv) sleep 0.2
+	test -e /srv/$srv && die 'gefs ei pysähtynyt'
+	# palvelu poistuu ennen kuin kaikki procit ovat päättyneet
+	for(i in `{seq 1 100}) if(ps | awk '$NF == "gstressfs"' | grep -s .) sleep 0.2
+	ps | awk '$NF == "gstressfs"' | grep -s . && die 'gefs-procit eivät päättyneet'
+	status=''
+}
+
+# konsolin check: tulos tiedostoon $w/check, onnistuu vain rivillä "ok"
+fn gcheck {
+	rm -f $w/check
+	cat /srv/$srv.cmd >$w/check &
+	c=$apid
+	echo check >>/srv/$srv.cmd
+	for(i in `{seq 1 600}){
+		if(grep -s '^(ok|not ok)$|^error checking' $w/check)
+			i=done
+		if not
+			sleep 0.5
+	}
+	echo kill >/proc/$c/note >[2]/dev/null
+	grep -v '^gefs# ' $w/check | grep -v '^$'
+	grep -s '^ok$' $w/check || die 'check: ei ok'
+	status=''
+}
+
+fn gwrite {
+	# $1 hakemisto, $2 tiedostojen määrä, $3 koko kt
+	mkdir -p $1 || die 'mkdir '^$1
+	for(i in `{seq 1 $2})
+		dd -if /dev/random -of $1/f$i -bs 1024 -count $3 >[2]/dev/null || die 'kirjoitus '^$1/f$i
+	status=''
+}
+
+fn sums {
+	@{cd $1 && for(f in `{ls | sort}) echo $f `{md5sum <$f}}
+}
+
+# synkatun datan on oltava ennallaan
+fn vertaa {
+	sums /n/g/pysyva >$w/nyt.sum
+	if(! cmp -s $w/nyt.sum $w/pysyva.sum){
+		diff $w/pysyva.sum $w/nyt.sum | sed 10q
+		ls -l /n/g/pysyva | sed 5q
+		die 'synkattu data muuttui: '^$"*
+	}
+	status=''
+}
+
+$gefs -r glenda -f $disk >$w/gefs.log >[2=1] || die ream
+gstart
+
+switch($3){
+case full
+	# automaattiset tilannevedokset (oletus 60@m 24@h @d) pitäisivät
+	# poistetut lohkot varattuina: tila palaa vasta niiden vanhetessa
+	echo retain main none >/n/gadm/ctl || die retain
+	ghalt
+	gstart
+	for(kierros in 1 2 3){
+		n=0
+		mkdir -p /n/g/t
+		# 256 kt:n tiedostoja, kunnes kirjoitus epäonnistuu
+		while(dd -if /dev/zero -of /n/g/t/f$n -bs 65536 -count 4 >[2]$w/dd.err)
+			n=`{echo $n + 1 | hoc}
+		echo kierros $kierros: $n tiedostoa, `{cat $w/dd.err}
+		~ $n 0 && die 'täysi heti'
+		echo sync >/n/gadm/ctl || die 'sync täydellä levyllä'
+		rm -rf /n/g/t || die 'poisto täydellä levyllä'
+		echo sync >/n/gadm/ctl || die 'sync poiston jälkeen'
+		# sweeper vapauttaa poistettujen tiedostojen lohkot taustalla
+		sleep 10
+		echo sync >/n/gadm/ctl || die 'toinen sync'
+		puolet=`{echo $n / 2 | hoc}
+		mkdir /n/g/t2 || die 'mkdir poiston jälkeen'
+		for(i in `{seq 1 $puolet})
+			dd -if /dev/zero -of /n/g/t2/f$i -bs 65536 -count 4 >[2]/dev/null ||
+				die 'tila ei vapautunut: '^$i/$puolet
+		rm -rf /n/g/t2
+		echo sync >/n/gadm/ctl || die 'sync'
+		sleep 10
+	}
+	gcheck
+	ghalt
+	gstart
+	gcheck
+
+case crash
+	gwrite /n/g/pysyva 40 64
+	echo sync >/n/gadm/ctl || die sync
+	sums /n/g/pysyva >$w/pysyva.sum
+	for(kierros in 1 2 3 4 5 6){
+		# synkkaamattomia varauksia ja vapautuksia lokin hännässä
+		gwrite /n/g/k$kierros 60 32
+		rm -rf /n/g/k`{echo $kierros - 1 | hoc} >[2]/dev/null
+		gkill
+		gstart
+		vertaa kierros $kierros
+		# heti replayn jälkeen: lokin vapaiksi palanneet lohkot uudelleen käyttöön
+		gwrite /n/g/r$kierros 30 32
+		gkill
+		gstart
+		gcheck
+		echo sync >/n/gadm/ctl || die sync
+	}
+	ghalt
+	gstart
+	gcheck
+	vertaa loppu
+
+case load
+	echo snap main base >/n/gadm/ctl || die snap
+	for(k in 1 2 3 4) @{
+		for(r in `{seq 1 8}){
+			gwrite /n/g/w$k/$r 25 16
+			mv /n/g/w$k/$r /n/g/w$k/m$r || die 'mv '^$k/$r
+			if(~ `{echo $r % 2 | hoc} 0)
+				rm -rf /n/g/w$k/m`{echo $r - 1 | hoc}
+		}
+	} &
+	for(s in 1 2 3 4 5 6){
+		sleep 5
+		echo snap main s$s >/n/gadm/ctl || die 'snap '^$s
+		if(~ $s 2 4)
+			echo delsnap s`{echo $s - 1 | hoc} >/n/gadm/ctl || die delsnap
+		echo sync >/n/gadm/ctl || die sync
+	}
+	wait
+	du -s /n/g
+	gcheck
+	ghalt
+	gstart
+	gcheck
+
+case ctlcheck
+	gwrite /n/g/c 10 16
+	echo check >/n/gadm/ctl || die 'ctl check'
+	echo sync >/n/gadm/ctl || die 'sync ctl checkin jälkeen'
+	gcheck
+
+case *
+	die 'tuntematon vaihe '^$3
+}
+ghalt
+# sd-levyllä sync tyhjentää levyn kirjoitusvälimuistin (raw)
+if(grep -s 'cache flush' $w/gefs.log){
+	grep 'cache flush' $w/gefs.log
+	die 'levyn välimuistin tyhjennys epäonnistui'
+}
+exit ''

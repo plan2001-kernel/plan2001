@@ -7,7 +7,7 @@
 #include "dat.h"
 #include "fns.h"
 
-static vlong	blkalloc_lk(Arena*, int);
+static vlong	blkalloc_lk(Arena*, int, int);
 static vlong	blkalloc(int, uint, int);
 static void	blkdealloc_lk(Arena*, vlong);
 static Blk*	initblk(Blk*, vlong, vlong, int);
@@ -81,7 +81,7 @@ readblk(Blk *b, Bptr bp, int flg, uintptr)
 	b->type = (flg&GBraw) ? Tdat : UNPACK16(b->buf+0);
 	switch(b->type){
 	default:
-		error("invalid block type %d @%llx", b->type, bp);
+		error("invalid block type %d @%llx", b->type, bp.addr);
 		break;
 	case Tdat:
 	case Tsuper:
@@ -295,7 +295,7 @@ logappend(Arena *a, vlong off, vlong len, int op)
 	 * and chaining.
 	 */
 	if(lb->logsz >= Logspc - Logslop){
-		o = blkalloc_lk(a, 0);
+		o = blkalloc_lk(a, 0, 1);
 		if(o == -1)
 			error(Efull);
 		p = lb->data + lb->logsz;
@@ -365,6 +365,16 @@ loadlog(Arena *a, Bptr bp)
 						a->logtl = b;
 						cachedel(b->bp.addr);
 						setflag(b, Bdirty, 0);
+						/*
+						 * Katkaistu häntä myös levylle: muuten levyn
+						 * ketju jatkuu syncin jälkeen varattuihin,
+						 * nyt vapaisiin lohkoihin, ja ketjun kulku
+						 * (check) lukee ne ennen seuraavaa synciä.
+						 */
+						if(!agetl(&fs->rdonly)){
+							finalize(b);
+							syncblk(b);
+						}
 						return;
 					}
 					dropblk(b);
@@ -451,7 +461,7 @@ compresslog(Arena *a)
 		nexterror();
 	}
 	for(i = 0; i < nblks; i++){
-		blks[i] = blkalloc_lk(a, 1);
+		blks[i] = blkalloc_lk(a, 1, 0);
 		if(blks[i] == -1)
 			error(Efull);
 	}
@@ -510,9 +520,13 @@ logbarrier(Arena *a, vlong gen)
  * held. May be called multiple times
  * per operation, to alloc space for
  * the alloc log.
+ *
+ * Varanto kuuluu syncille, sweeperille ja adm-procille: täyden levyn
+ * poistot ja syncit tarvitsevat itsekin lohkoja.  Lokilohko (log)
+ * varataan aina, kun vapaata on, koska jo tehty varaus on kirjattava.
  */
 static vlong
-blkalloc_lk(Arena *a, int seq)
+blkalloc_lk(Arena *a, int seq, int log)
 {
 	Arange *r;
 	vlong b;
@@ -521,10 +535,10 @@ blkalloc_lk(Arena *a, int seq)
 		r = (Arange*)avlmin(a->free);
 	else
 		r = (Arange*)avlmax(a->free);
-	if(!usereserve && a->size - a->used <= a->reserve)
+	if(!log && !usereserve && !(*errctx)->reserve && a->size - a->used <= a->reserve)
 		return -1;
 	if(r == nil)
-		broke(Estuffed);
+		return -1;	/* areena täynnä: blkalloc kokeilee seuraavaa */
 
 	/*
 	 * A bit of sleight of hand here:
@@ -559,6 +573,10 @@ blkdealloc_lk(Arena *a, vlong b)
 	a->used -= Blksz;
 }
 
+enum {
+	Logfloor	= 8,	/* lohkot, jotka areena pitää lokilleen */
+};
+
 static vlong
 blkalloc(int ty, uint hint, int seq)
 {
@@ -587,7 +605,18 @@ Again:
 		qunlock(a);
 		nexterror();
 	}
-	b = blkalloc_lk(a, seq);
+	/*
+	 * Data pysähtyy kahteen varantoon: täyden levyn kirjoittaja saa
+	 * Efullin, mutta puun päivityksillä ja syncillä on yhä varanto
+	 * (epäonnistunut päivitys tekisi gefs:stä vain luku -tilaisen).
+	 * Kaikki jättävät areenalle tilaa sen omalle lokille.
+	 */
+	if(ty == Tdat && !usereserve && !(*errctx)->reserve && a->size - a->used <= 2*a->reserve)
+		b = -1;
+	else if(a->size - a->used <= Logfloor*Blksz)
+		b = -1;
+	else
+		b = blkalloc_lk(a, seq, 0);
 	if(b == -1){
 		qunlock(a);
 		poperror();

@@ -14,29 +14,32 @@
 # käännetty juuri; purettu hakemistoon /tmp/p2), sdE3 kohdelevy.  Kuvan
 # tekevät työkalut ovat käännöksen.
 #
-# Käyttö: rc mkimage.rc LEVY
+# Käyttö: rc mkimage.rc LEVY [cwfs|gefs]
 #	LEVY	kohdelevyn nimi kohdekoneessa, esim. sdE0 (plan9.ini:n
 #		bootargs ja cwfs:n asetuslohko viittaavat siihen)
+#	gefs	juuri gefs:ssä (inst/mountgefs): osiot nvram fs
 rfork ne
 p2=/tmp/p2
 t=/dev/sdE3
 disk=$1
+fstype=$2
+~ $#fstype 0 && fstype=cwfs
 user=glenda
-sname=cwfs.newfs
+sname=$fstype.newfs
 
 fn die {
 	echo 'mkimage.rc: '^$"* >[1=2]
 	exit $"*
 }
 
-~ $#disk 1 || die 'käyttö: mkimage.rc LEVY'
+~ $#disk 1 && ~ $fstype cwfs gefs || die 'käyttö: mkimage.rc LEVY [cwfs|gefs]'
 
 r=$p2/root
 mkdir -p $r
 chmod 775 $r
 @{cd $r && tar xf $p2/root.tar} || die 'käännöksen purku'
 test -f $r/sys/lib/sysconfig/proto/allproto || die 'käännetty juuri puuttuu'
-test -x $r/amd64/bin/rc -a -x $r/amd64/bin/cwfs64x || die 'käännös puuttuu'
+test -x $r/amd64/bin/rc -a -x $r/amd64/bin/cwfs64x -a -x $r/amd64/bin/gefs || die 'käännös puuttuu'
 # kuvan tekevät työkalut käännöksestä, ei käännöskoneesta
 bind $r/amd64/bin /bin
 bind -a $r/rc/bin /bin
@@ -47,9 +50,15 @@ test -f $t/esp || die 'kohdelevyllä ei ole ESP:tä'
 test -f $t/plan9 || die 'kohdelevyllä ei ole Plan 9 -osiota'
 
 echo '--- Plan 9 -osion jako (inst/prepdisk, ESP 9fatina)'
-disk/prep -bw -a^(nvram fscache fsworm other) $t/plan9 || die 'disk/prep'
+switch($fstype){
+case cwfs
+	parts=(nvram fscache fsworm other)
+case gefs
+	parts=(nvram fs)
+}
+disk/prep -bw -a^$parts $t/plan9 || die 'disk/prep'
 disk/prep -p $t/plan9 >$t/ctl >[2]/dev/null
-for(p in nvram fscache fsworm other)
+for(p in $parts)
 	test -f $t/$p || die 'osio puuttuu: '^$p
 
 echo '--- ESP'
@@ -66,12 +75,52 @@ ls -l /n/esp /n/esp/efi/boot
 unmount /n/esp
 rm -f /srv/dos.p2
 
-echo '--- cwfs64x (inst/mountcwfs)'
-# cwfs tallettaa laitepolut asetuslohkoon: kohdelevy näkyy tässä
-# nimiavaruudessa nimellä, joka sillä on kohdekoneessa (oma juuri ei muutu)
+# kohdelevy näkyy tässä nimiavaruudessa nimellä, joka sillä on
+# kohdekoneessa (oma juuri ei muutu): cwfs tallettaa laitepolut asetuslohkoon
 mkdir -p $p2/dev/$disk
 bind $t $p2/dev/$disk || die 'bind '^$disk
 bind -b $p2/dev /dev
+
+if(~ $fstype gefs){
+echo '--- gefs (inst/mountgefs)'
+fs=/dev/$disk/fs
+test -f $fs || die 'kohdelevy ei näy nimellä '^$disk
+rm -f /srv/$sname /srv/$sname.cmd
+gefs -n $sname -r $user -A -SAf $fs || die 'gefs ream'
+gefs -n $sname -A -SAf $fs || die 'gefs'
+mount -c /srv/$sname /n/newfs %main || die 'gefs ei liity'
+mount -c /srv/$sname /n/newfs.adm %adm || die 'gefs adm ei liity'
+echo fork empty other >/n/newfs.adm/ctl || die 'other-tilannevedos'
+echo retain other none >/n/newfs.adm/ctl
+mount -c /srv/$sname /n/newfs.other %other || die 'other ei liity'
+{
+	echo '-1:adm:adm:'^$user
+	echo '0:none::'
+	echo '1:tor:tor:'
+	echo '2:'^$user^':'^$user^':'
+	echo '10000:sys::'^$user
+	echo '10001:map:map:'
+	echo '10002:doc::'
+	echo '10003:upas:upas:'^$user
+	echo '10004:font::'
+	echo '10005:bootes:bootes:'
+} >/n/newfs.adm/users || die 'käyttäjät'
+echo sync >/n/newfs.adm/ctl
+echo users >/n/newfs.adm/ctl || die 'käyttäjien luku'
+for(dir in adm dist usr){
+	mkdir /n/newfs/$dir
+	g=sys
+	~ $dir adm && g=adm
+	chgrp $g /n/newfs/$dir && chgrp -u $g /n/newfs/$dir || die 'chgrp '^$dir
+}
+mkdir -p /n/newfs.other/usr/$user/tmp
+chmod 700 /n/newfs.other/usr/$user^('' /tmp)
+chgrp $user /n/newfs.other/usr/$user^('' /tmp)
+chgrp -u $user /n/newfs.other/usr/$user^('' /tmp)
+unmount /n/newfs.other
+}
+if not {
+echo '--- cwfs64x (inst/mountcwfs)'
 test -f /dev/$disk/fscache || die 'kohdelevy ei näy nimellä '^$disk
 fs=/dev/$disk/fscache
 fsworm=/dev/$disk/fsworm
@@ -117,12 +166,13 @@ while(! mount -c /srv/$sname /n/newfs){
 		die 'cwfs ei liity'
 	sleep 2
 }
+}
 
 echo '--- jakelu (inst/copydist): puu ja käännös'
 disk/mkfs -z 16372 -U -s $r -d /n/newfs $r/sys/lib/sysconfig/proto/allproto >/tmp/mkfs.p2 >[2=1]
 tail -5 /tmp/mkfs.p2
 if(grep -s 'can''t (create|write)|file system full' /tmp/mkfs.p2)
-	die 'jakelun kopio epäonnistui (cwfs:n välimuisti liian pieni? suurenna --size)'
+	die 'jakelun kopio epäonnistui (levy liian pieni? suurenna --size)'
 test -x /n/newfs/amd64/bin/rc || die 'jakelun kopio epäonnistui'
 # kaikkien käyttäjien on luettava rc:n alustus ja otsakkeet (newns, rc, 6c)
 ls -l /n/newfs/rc/lib/rcmain /n/newfs/rc/bin/termrc /n/newfs/sys/include/libc.h /n/newfs/sys/lib/yaccpar |
@@ -145,15 +195,21 @@ for(f in `{walk -f /n/newfs/sys/log}){
 cp $p2/9pc64 /n/newfs/amd64/9pc64 || die 'ytimen kopio juureen'
 cp $p2/bootx64.efi /n/newfs/amd64/bootx64.efi || die 'loaderin kopio juureen'
 
-echo '--- cwfs: sync ja halt'
+echo '--- '^$fstype^': sync ja halt'
 unmount /n/newfs
-echo sync >>/srv/$sname.cmd
-sleep 5
+if(~ $fstype gefs){
+	echo sync >/n/newfs.adm/ctl || die 'gefs sync'
+	unmount /n/newfs.adm
+}
+if not {
+	echo sync >>/srv/$sname.cmd
+	sleep 5
+}
 echo halt >>/srv/$sname.cmd
 n=0
 while(test -e /srv/$sname && ! ~ $n 60){
 	n=`{echo $n + 1 | hoc}
 	sleep 1
 }
-test -e /srv/$sname && die 'cwfs ei pysähtynyt'
+test -e /srv/$sname && die $fstype^' ei pysähtynyt'
 echo 'mkimage.rc: valmis'

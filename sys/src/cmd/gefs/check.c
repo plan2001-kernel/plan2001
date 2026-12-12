@@ -64,12 +64,13 @@ checktree(int fd, Blk *b, int h, vlong pred, Kvp *lo, Kvp *hi)
 		}
 		if(b->type == Tpivot){
 			bp = getptr(&x, &fill);
-			if(bp.gen <= pred)
-				goto Skip;
+			/* vapaiden lista jokaista osoitinta vasten, myös vanhempia */
 			if(isfree(bp.addr)){
-				fprint(fd, "freed block in use: %llx\n", bp.addr);
+				fprint(fd, "freed block in use: %B\n", bp);
 				fail++;
 			}
+			if(bp.gen <= pred)
+				goto Skip;
 			if((c = getblk(bp, 0)) == nil){
 				fprint(fd, "corrupt block: %B\n", bp);
 				fail++;
@@ -102,6 +103,11 @@ Skip:
 	if(b->type == Tpivot){
 		getval(b, b->nval-1, &y);
 		bp = getptr(&x, &fill);
+		/* viimeinen lapsi jäi aiemmin tarkistamatta */
+		if(isfree(bp.addr)){
+			fprint(fd, "freed block in use: %B\n", bp);
+			fail++;
+		}
 		if(bp.gen > pred){
 			if((c = getblk(bp, 0)) == nil){
 				fprint(fd, "corrupt block: %B\n", bp);
@@ -163,6 +169,11 @@ checklog(int fd, Bptr hd, Bptr tl)
 			return 0;
 		}
 		pb = bp;
+		if(isfree(bp.addr)){
+			fprint(fd, "freed log block in use: %B\n", bp);
+			poperror();
+			return 0;
+		}
 		b = getblk(bp, 0);
 		nb = b->logp;
 		dropblk(b);
@@ -257,11 +268,12 @@ checkdata(int fd, Tree *t, vlong pred)
 			nexterror();
 		}
 		bp = unpackbp(s.kv.v, s.kv.nv);
+		/* myös vanhemman tilannevedoksen data */
+		if(isfree(bp.addr)){
+			fprint(fd, "free block in use: %B\n", bp);
+			error("free block in use");
+		}
 		if(bp.gen > pred){
-			if(isfree(bp.addr)){
-				fprint(fd, "free block in use: %B\n", bp);
-				error("free block in use");
-			}
 			b = getblk(bp, GBraw);
 			dropblk(b);
 		}
