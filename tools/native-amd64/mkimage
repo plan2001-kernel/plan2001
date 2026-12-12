@@ -16,6 +16,8 @@ levyn nimi kohdekoneessa (9frontin #S: AHCI sdE0, NVMe sdN0, ...):
 plan9.ini:n bootargs/nvram ja cwfs:n asetuslohko viittaavat siihen.
 --console 0 lisää plan9.ini:hin console=0 (sarjakonsoli, testit).
 --fs gefs: Plan 9 -osiossa nvram ja fs, juuri gefs:ssä (inst/mountgefs).
+Pääte käynnistää gefs:n ilman tunnistusta (bootargs ... -A); cpu-palvelimen
+plan9.ini:stä -A on poistettava, kun nvramissa on avain.
 Osiointi, FAT, cwfs ja kopiointi tehdään käännöskoneessa käännöksen omilla
 9front-työkaluilla (mkimage.rc); isäntä kirjoittaa vain GPT:n.
 """
@@ -80,7 +82,13 @@ def gpt(polku, koko, esp_mib):
 
 
 def plan9ini(levy, konsoli, fs="cwfs"):
-    juuri = "fs" if fs == "gefs" else "fscache"
+    if fs == "gefs":
+        # Päätteen factotumilla ei ole avainta, jolla gefs tunnistaisi
+        # juuren liittäjän: -A (ei tunnistusta).  cpu-palvelimeksi
+        # provisioitaessa -A poistetaan (factotum -S saa avaimen nvramista).
+        juuri = "fs -A"
+    else:
+        juuri = "fscache"
     rivit = [
         "bootfile=9pc64",
         "bootargs=local!/dev/%s/%s" % (levy, juuri),
