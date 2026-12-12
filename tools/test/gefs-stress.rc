@@ -21,7 +21,7 @@ if(~ $1 build){
 }
 if(~ $1 cleanup){
 	cat /tmp/gstress/gefs.log
-	for(p in `{ps | awk '$NF == "gefs" {print $2}'})
+	for(p in `{ps | awk '$NF == "gstressfs" {print $2}'})
 		echo kill >/proc/$p/ctl
 	rm -f /srv/gstress /srv/gstress.cmd
 	unmount /n/g >[2]/dev/null
@@ -32,11 +32,14 @@ if(! ~ $#* 3){
 	echo 'käyttö: gefs-stress.rc GEFS LEVY full|crash|load|ctlcheck' >[1=2]
 	exit usage
 }
-gefs=$1
 disk=$2
 srv=gstress
 w=/tmp/gstress
 mkdir -p $w
+# testattava gefs omalla nimellään: kaatumisvaihe tappaa sen procit
+# nimen perusteella, eikä juuren gefs saa olla niiden joukossa
+gefs=$w/gstressfs
+cp $1 $gefs || exit cp
 
 fn die {
 	echo 'gefs-stress: '^$"* >[1=2]
@@ -56,10 +59,10 @@ fn gstart {
 fn gkill {
 	unmount /n/g >[2]/dev/null
 	unmount /n/gadm >[2]/dev/null
-	for(p in `{ps | awk '$NF == "gefs" || $NF == "6.out" {print $2}'})
+	for(p in `{ps | awk '$NF == "gstressfs" {print $2}'})
 		echo kill >/proc/$p/ctl >[2]/dev/null
 	sleep 1
-	ps | awk '$NF == "gefs" {print}' | grep -s . && die 'gefs ei kuollut'
+	ps | awk '$NF == "gstressfs" {print}' | grep -s . && die 'gefs ei kuollut'
 	rm -f /srv/$srv /srv/$srv.cmd
 	status=''
 }
@@ -72,8 +75,8 @@ fn ghalt {
 	for(i in `{seq 1 100}) if(test -e /srv/$srv) sleep 0.2
 	test -e /srv/$srv && die 'gefs ei pysähtynyt'
 	# palvelu poistuu ennen kuin kaikki procit ovat päättyneet
-	for(i in `{seq 1 100}) if(ps | awk '$NF == "gefs"' | grep -s .) sleep 0.2
-	ps | awk '$NF == "gefs"' | grep -s . && die 'gefs-procit eivät päättyneet'
+	for(i in `{seq 1 100}) if(ps | awk '$NF == "gstressfs"' | grep -s .) sleep 0.2
+	ps | awk '$NF == "gstressfs"' | grep -s . && die 'gefs-procit eivät päättyneet'
 	status=''
 }
 
