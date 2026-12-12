@@ -95,11 +95,14 @@ sync(void)
 	Arena *a;
 	Dlist *sdl, ddl;
 	Tree *r;
-	int i, ok;
+	int i, ok, ores;
 
 	qlock(&fs->synclk);
+	ores = (*errctx)->reserve;
+	(*errctx)->reserve = 1;	/* täyden levyn sync käyttää varantoa */
 	if(waserror()){
 		fprint(2, "failed to sync: %s\n", errmsg());
+		(*errctx)->reserve = ores;
 		qunlock(&fs->synclk);
 		nexterror();
 	}
@@ -230,6 +233,7 @@ sync(void)
 	tracem("snapdl");
 	freedl(&ddl, 0);
 	limbo(DFdlist, sdl);
+	(*errctx)->reserve = ores;
 	qunlock(&fs->synclk);
 	tracem("synced");
 	poperror();
@@ -2952,6 +2956,7 @@ runadm(int id, void *)
 	Blk *b;
 
 	halting = 0;
+	(*errctx)->reserve = 1;	/* syncit ja lokin tiivistys täydellä levyllä */
 	if((oldhd = calloc(fs->narena, sizeof(Bptr))) == nil)
 		sysfatal("malloc log heads");
 	while(1){
@@ -3112,6 +3117,7 @@ runsweep(int, void*)
 	vlong off;
 	Amsg *am;
 
+	(*errctx)->reserve = 1;	/* poistot vapauttavat täyden levyn */
 	while(1){
 		if((am = chrecv(fs->swchan)) == nil)
 			break;

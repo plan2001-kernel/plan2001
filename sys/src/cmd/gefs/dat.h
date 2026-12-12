@@ -415,6 +415,7 @@ struct Dlist {
 
 struct Errctx {
 	long	tid;
+	int	reserve;	/* proc saa käyttää varannon (sync, sweeper, adm) */
 	char	err[128];
 	jmp_buf	errlab[Estacksz];
 	int	nerrlab;
