@@ -81,7 +81,7 @@ readblk(Blk *b, Bptr bp, int flg, uintptr)
 	b->type = (flg&GBraw) ? Tdat : UNPACK16(b->buf+0);
 	switch(b->type){
 	default:
-		error("invalid block type %d @%llx", b->type, bp);
+		error("invalid block type %d @%llx", b->type, bp.addr);
 		break;
 	case Tdat:
 	case Tsuper:
