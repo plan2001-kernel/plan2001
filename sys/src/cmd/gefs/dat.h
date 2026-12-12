@@ -593,6 +593,8 @@ struct Gefs {
 	Syncq	syncq[32];
 
 	int	fd;
+	char	*rawpath;	/* levyn raw-tiedosto välimuistin tyhjennykseen, nil jos ei ole */
+	QLock	flushlk;
 	Along	rdonly;
 	int	noauth;
 

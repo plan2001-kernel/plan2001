@@ -57,6 +57,29 @@ loadarena(Arena *a, Bptr hd)
 	a->used = a->size;
 }
 
+/*
+ * sd-laitteen raw-tiedosto, jonka kautta sync tyhjentää levyn
+ * haihtuvan kirjoitusvälimuistin (SCSI SYNCHRONIZE CACHE, fs.c).
+ */
+static char*
+rawpath(char *dev)
+{
+	char *p, *raw;
+	Dir *d;
+
+	if((p = strrchr(dev, '/')) == nil)
+		return nil;
+	if((raw = smprint("%.*s/raw", (int)(p - dev), dev)) == nil)
+		return nil;
+	if((d = dirstat(raw)) == nil){
+		fprint(2, "gefs: %s: no cache flush: %r\n", raw);
+		free(raw);
+		return nil;
+	}
+	free(d);
+	return raw;
+}
+
 void
 loadfs(char *dev)
 {
@@ -86,6 +109,9 @@ loadfs(char *dev)
 	if((d = dirfstat(fs->fd)) == nil)
 		sysfatal("stat %s: %r", dev);
 	eb = d->length;
+	fs->rawpath = nil;
+	if(d->type == 'S')
+		fs->rawpath = rawpath(dev);
 	free(d);
 	eb = eb - (eb%Blksz) - Blksz;
 	bhd = (Bptr){0, -1, -1};

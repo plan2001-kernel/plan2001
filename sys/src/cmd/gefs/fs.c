@@ -48,6 +48,54 @@ touch(Dent *de, Msg *msg)
 	wunlock(de);
 }
 
+/*
+ * Kirjoitetut lohkot levyn haihtuvasta välimuistista pysyvään
+ * tallennukseen ennen seuraavaa sync-vaihetta: muuten sähkökatko voi
+ * hukata syncatut lohkot tai kirjoittaa superlohkon ennen niitä.  raw
+ * avataan joka kerta, koska sen voi avata vain yksi kerrallaan (saman
+ * levyn toinen gefs, levytyökalut); varattuna yritetään uudelleen.
+ */
+static void
+flushdev(void)
+{
+	static uchar cmd[10] = {0x35};	/* SYNCHRONIZE CACHE (10) */
+	static int warned;
+	char resp[16], err[ERRMAX];
+	int fd, i, n;
+
+	if(fs->rawpath == nil)
+		return;
+	qlock(&fs->flushlk);
+	for(i = 0; (fd = open(fs->rawpath, ORDWR)) == -1 && i < 100; i++){
+		rerrstr(err, sizeof(err));
+		if(strstr(err, "in use") == nil)
+			break;
+		sleep(10);
+	}
+	memset(resp, 0, sizeof(resp));
+	if(fd == -1
+	|| write(fd, cmd, sizeof(cmd)) != sizeof(cmd)
+	|| write(fd, resp, 0) != 0
+	|| (n = read(fd, resp, sizeof(resp)-1)) < 0){
+		rerrstr(err, sizeof(err));
+		if(!warned)
+			fprint(2, "gefs: %s: cache flush: %s\n", fs->rawpath, err);
+		warned = 1;
+	}else if(atoi(resp) != 0){
+		resp[n] = 0;
+		if(!warned)
+			fprint(2, "gefs: %s: cache flush: status %s\n", fs->rawpath, resp);
+		warned = 1;
+	}
+	if(fd != -1)
+		close(fd);
+	else if(strstr(err, "in use") == nil){
+		free(fs->rawpath);	/* esim. ei oikeutta: ei uudelleen joka syncissä */
+		fs->rawpath = nil;
+	}
+	qunlock(&fs->flushlk);
+}
+
 static void
 wrbarrier(void)
 {
@@ -75,6 +123,7 @@ wrwait(void)
 	aincv(&fs->qgen, 1);
 	while(fs->syncing != 0)
 		rsleep(&fs->syncrz);
+	flushdev();
 	tracev("flushed", agetv(&fs->qgen));
 }
 
